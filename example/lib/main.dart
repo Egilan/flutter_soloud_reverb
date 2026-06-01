@@ -1,4 +1,5 @@
 import 'dart:developer' as dev;
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_soloud/flutter_soloud.dart';
 import 'package:flutter_soloud_example/nature_sounds/nature_sounds_page.dart';
 import 'package:logging/logging.dart';
+import 'package:path_provider/path_provider.dart';
 
 void main() async {
   Logger.root.level = kDebugMode ? Level.FINE : Level.INFO;
@@ -208,6 +210,19 @@ class MultiBusDemo extends StatefulWidget {
 class _MultiBusDemoState extends State<MultiBusDemo> {
   AudioSource? speech;
   AudioSource? music;
+  AudioSource? pdSynth;
+
+  // LibPD synth controls (driven through global PD receivers).
+  double pdFreq = 220;
+  double pdAmp = 0.2;
+
+  // Available .pd patches discovered in assets, and the selected one.
+  List<String> _pdAssets = [];
+  String? _pdPatch;
+  String? _openPdPatchId;
+  // Directory on disk where ALL patches are extracted together, so multi-patch
+  // setups can resolve their sibling abstractions.
+  String? _pdDir;
 
   BusHandle? busA;
   BusHandle? busB;
@@ -243,6 +258,14 @@ class _MultiBusDemoState extends State<MultiBusDemo> {
             path.startsWith('assets/audio/IR/') && path.endsWith('.wav'))
         .toList();
 
+    final pdAssets = manifest
+        .listAssets()
+        .where((String path) =>
+            path.startsWith('assets/audio/pd_patches/') &&
+            path.endsWith('.pd'))
+        .toList()
+      ..sort();
+
     setState(() {
       _irAssets = assets;
       if (_irAssets.length >= 2) {
@@ -251,11 +274,19 @@ class _MultiBusDemoState extends State<MultiBusDemo> {
       } else if (_irAssets.isNotEmpty) {
         irA = irB = _irAssets.first;
       }
+      _pdAssets = pdAssets;
+      _pdPatch = pdAssets.firstWhere(
+        (p) => p.endsWith('/ambient_airy.pd'),
+        orElse: () => pdAssets.isNotEmpty ? pdAssets.first : '',
+      );
+      if (_pdPatch!.isEmpty) _pdPatch = null;
     });
 
     speech = await SoLoud.instance
         .loadAsset('assets/audio/speech_20250803074809927_01.mp3');
-    music = await SoLoud.instance.loadAsset('assets/audio/8_bit_mentality.mp3');
+    music = await SoLoud.instance.loadAsset('assets/audio/v1_export_no_rev.mp3');
+
+    await _initPd();
 
     busA = SoLoud.instance.createBus();
     SoLoud.instance.busPlayOnEngine(busA!);
@@ -323,8 +354,94 @@ class _MultiBusDemoState extends State<MultiBusDemo> {
     await SoLoud.instance.disposeSource(irSource);
   }
 
+  // ─── LibPD synth ────────────────────────────────────────────────────────────
+
+  /// Boot libpd and create a single SoLoud audio source that renders whatever
+  /// PD patch is currently open. The source plays like any other sound, so it
+  /// picks up whatever reverb the bus it's played on has. The actual patch is
+  /// chosen/opened separately via [_selectPdPatch] (driven by the dropdown).
+  Future<void> _initPd() async {
+    const sampleRate = 48000;
+    const channels = 2;
+
+    if (!PdBridge.instance.init(sampleRate: sampleRate, channels: channels)) {
+      dev.log('PdBridge.init failed', name: 'pd');
+      return;
+    }
+
+    // Extract EVERY patch into one directory so multi-patch abstractions
+    // (e.g. ambient_airy.pd instantiates lead_voice, drone_voice, …) resolve.
+    _pdDir = await _extractAllPatches();
+
+    pdSynth = await SoLoud.instance
+        .loadLibPDSource(sampleRate: sampleRate, channels: channels);
+
+    if (_pdPatch != null) {
+      await _selectPdPatch(_pdPatch!);
+    }
+  }
+
+  /// Open the given .pd asset, closing any previously open patch first.
+  /// libpd renders all open patches mixed into the one source, so we keep
+  /// exactly one open at a time to match the dropdown selection.
+  Future<void> _selectPdPatch(String assetPath) async {
+    if (_pdDir == null) return;
+
+    if (_openPdPatchId != null) {
+      PdBridge.instance.closePatch(patchId: _openPdPatchId!);
+      _openPdPatchId = null;
+    }
+
+    final filename = assetPath.split('/').last;
+    final opened = PdBridge.instance.openPatch(
+      patchId: filename,
+      dir: _pdDir!,
+      filename: filename,
+    );
+    if (!opened) {
+      dev.log('openPatch failed for $assetPath', name: 'pd');
+      return;
+    }
+    _openPdPatchId = filename;
+
+    // Re-sync controls to the freshly opened patch (no-op for patches that
+    // don't listen on these receivers).
+    PdBridge.instance.sendFloat(receiver: 'pd_freq', value: pdFreq);
+    PdBridge.instance.sendFloat(receiver: 'pd_amp', value: pdAmp);
+  }
+
+  /// Copy all discovered .pd assets into a single on-disk directory and return
+  /// its path. libpd resolves abstractions relative to the opened patch's
+  /// folder, so every patch a setup depends on must live alongside it.
+  Future<String> _extractAllPatches() async {
+    final docs = await getApplicationDocumentsDirectory();
+    final dir = Directory('${docs.path}/pd_patches');
+    await dir.create(recursive: true);
+    for (final asset in _pdAssets) {
+      final bytes = await rootBundle.load(asset);
+      final file = File('${dir.path}/${asset.split('/').last}');
+      await file.writeAsBytes(bytes.buffer
+          .asUint8List(bytes.offsetInBytes, bytes.lengthInBytes));
+    }
+    return dir.path;
+  }
+
+  void _playPd(BusHandle? bus) {
+    if (pdSynth == null) return;
+    if (bus == null) {
+      SoLoud.instance.play(pdSynth!);
+    } else {
+      SoLoud.instance.playOnBus(bus, pdSynth!);
+    }
+    // Sync the patch to the current slider values.
+    PdBridge.instance.sendFloat(receiver: 'pd_freq', value: pdFreq);
+    PdBridge.instance.sendFloat(receiver: 'pd_amp', value: pdAmp);
+    setState(() {});
+  }
+
   @override
   void dispose() {
+    PdBridge.instance.closeAllPatches();
     SoLoud.instance.deinit();
     super.dispose();
   }
@@ -389,9 +506,77 @@ class _MultiBusDemoState extends State<MultiBusDemo> {
                     () => _playMusic(busA),
                     () => _playMusic(busB),
                   ),
+                  const SizedBox(height: 24),
+                  _buildPdControl(),
                 ],
               ),
             ),
+    );
+  }
+
+  Widget _buildPdControl() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('PD Synth (libpd)',
+                style:
+                    TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+
+            // Patch picker
+            if (_pdAssets.isEmpty)
+              const Text('No .pd patches found in assets/audio/pd_patches/',
+                  style: TextStyle(color: Colors.orange))
+            else
+              Row(
+                children: [
+                  const Text('Patch'),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: DropdownButton<String>(
+                      value: _pdPatch,
+                      isExpanded: true,
+                      items: _pdAssets
+                          .map((asset) => DropdownMenuItem(
+                                value: asset,
+                                child: Text(asset.split('/').last),
+                              ))
+                          .toList(),
+                      onChanged: (val) async {
+                        if (val == null) return;
+                        setState(() => _pdPatch = val);
+                        await _selectPdPatch(val);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 8),
+
+            // Play buttons (reuse the shared sound-control row)
+            _buildSoundControl(
+              '',
+              pdSynth,
+              () => _playPd(null),
+              () => _playPd(busA),
+              () => _playPd(busB),
+            ),
+            const SizedBox(height: 8),
+
+            _slider('Frequency', pdFreq, 50, 1000, (v) {
+              setState(() => pdFreq = v);
+              PdBridge.instance.sendFloat(receiver: 'pd_freq', value: v);
+            }, hint: 'Sent to [r pd_freq] → osc~'),
+            _slider('Amplitude', pdAmp, 0.0, 0.8, (v) {
+              setState(() => pdAmp = v);
+              PdBridge.instance.sendFloat(receiver: 'pd_amp', value: v);
+            }, hint: 'Sent to [r pd_amp] → *~'),
+          ],
+        ),
+      ),
     );
   }
 
