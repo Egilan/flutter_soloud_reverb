@@ -1095,6 +1095,22 @@ extern "C"
     SoLoud::miniaudio_setAndroidAAudioAttributes(managed != 0);
   }
 
+  FFI_PLUGIN_EXPORT enum PlayerErrors setLinuxAudioBackend(unsigned int backend)
+  {
+#if (defined(__linux__) || defined(__LINUX__)) && !defined(__ANDROID__)
+    std::lock_guard<std::mutex> guard(init_deinit_mutex);
+    if (player.get() == nullptr)
+    {
+      SoLoud::miniaudio_setLinuxAudioBackend(static_cast<int>(backend));
+      return noError;
+    }
+    return player.get()->setLinuxAudioBackend(static_cast<LinuxAudioBackend>(backend));
+#else
+    (void)backend;
+    return noError;
+#endif
+  }
+
   /// Set how long the audio output device keeps running while the engine is
   /// idle (no active voices) before it is automatically stopped, on every
   /// platform. [timeoutMs] < 0 keeps the device running indefinitely while idle
@@ -1947,12 +1963,6 @@ extern "C"
     std::lock_guard<std::mutex> guard_load(loadMutex);
     if (player.get() == nullptr || !player.get()->isInited())
       return backendNotInited;
-
-    // BufferType::OPUS is deprecated in favor of BufferType::AUTO wich
-    // autodetects MP3, OGG Opus and OGG Vorbis formats
-    if (format == BufferType::OPUS)
-      format = BufferType::AUTO;
-
     unsigned int bytesPerSample = 4; // Default to 4 bytes for PCM_F32LE
     switch (format)
     {
@@ -2076,10 +2086,6 @@ extern "C"
     std::lock_guard<std::mutex> guard_load(loadMutex);
     if (player.get() == nullptr || !player.get()->isInited())
       return backendNotInited;
-
-    if (format == BufferType::OPUS)
-      format = BufferType::AUTO;
-
     PlayerErrors e = (PlayerErrors)player.get()->setPullBufferStream(
         *hash, bufferSizeBytes, bufferTriggerPosition, sampleRate, channels,
         (BufferType)format, audioSizeBytes, onBufferingCallback,
@@ -2767,6 +2773,11 @@ extern "C"
   FFI_PLUGIN_EXPORT void setFftSmoothing(float smooth)
   {
     Analyzer::instance().setSmoothing(smooth);
+  }
+
+  FFI_PLUGIN_EXPORT void setFftDecibelRange(float minDecibels, float maxDecibels)
+  {
+    Analyzer::instance().setMinMaxDecibels(minDecibels, maxDecibels);
   }
 
   /// Get the sound length in seconds

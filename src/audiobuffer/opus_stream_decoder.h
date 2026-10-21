@@ -15,7 +15,11 @@
 #else
 #include <fstream>
 #include <deque>
+#if __has_include(<opus/opus.h>)
 #include <opus/opus.h>
+#else
+#include <opus.h>
+#endif
 #include <ogg/ogg.h>
 #endif
 
@@ -33,6 +37,9 @@ public:
     bool initializeDecoder(int engineSamplerate, int engineChannels) override;
     
     std::pair<std::vector<float>, DecoderError> decode(std::vector<unsigned char>& buffer, int* samplerate, int* channels, size_t maxOutputSamples = 0) override;
+
+    void setDataEnded() override { mDataEnded = true; }
+    bool hasPendingData() const override;
 
     bool canSeekToTime(double seconds) const override;
     uint64_t timeToByteOffset(double seconds) override;
@@ -66,6 +73,8 @@ private:
     int skipSamplesPending;
     int64_t totalOutputSamples;
     int64_t totalSamplesExpected;
+    bool mDataEnded;
+    bool mDrained;
 
     OpusInfo opusInfo;
 

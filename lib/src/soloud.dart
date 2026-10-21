@@ -76,6 +76,94 @@ Future<({PlayerErrors error, SoundHash soundHash})> _loadMemWeb({
   // to be a good balance.
   const chunkSize = 128 * 1024; // 128 KB chunks
 
+  // Check if the memory buffer is an ISO BMFF container (M4A / MP4) or
+  // AAC / AC-3 / E-AC-3.
+  // Using decodeAudioDataWeb decodes standard formats via the browser's native
+  // audio decoder without requiring chunk-by-chunk streaming latency.
+  final isM4aOrMp4 =
+      buffer.length >= 8 &&
+      buffer[4] == 0x66 && // 'f'
+      buffer[5] == 0x74 && // 't'
+      buffer[6] == 0x79 && // 'y'
+      buffer[7] == 0x70; // 'p'
+  final isAac =
+      buffer.length >= 4 &&
+      ((buffer[0] == 0xFF && (buffer[1] & 0xF0) == 0xF0) || // ADTS
+          (buffer[0] == 0x41 &&
+              buffer[1] == 0x44 &&
+              buffer[2] == 0x49 &&
+              buffer[3] == 0x46)); // ADIF
+  final isAc3OrEac3 =
+      buffer.length >= 2 &&
+      ((buffer[0] == 0x0B && buffer[1] == 0x77) ||
+          (buffer[0] == 0x77 && buffer[1] == 0x0B));
+
+  if (isAc3OrEac3) {
+    SoLoud._log.severe(
+      'AC-3 and E-AC-3 audio formats are not supported on Web '
+      '(Chrome/Firefox lack Dolby licensing; Safari WebCodecs fails on '
+      'raw AC-3 frames). Use AAC, Opus, MP3, FLAC, or WAV.',
+    );
+    return (
+      error: PlayerErrors.audioFormatNotSupported,
+      soundHash: const SoundHash.invalid(),
+    );
+  }
+
+  if (isM4aOrMp4 || isAac) {
+    final decoded = await SoLoudController().soLoudFFI.decodeAudioDataWeb(
+      buffer,
+    );
+    if (decoded != null) {
+      final ret = SoLoudController().soLoudFFI.setBufferStream(
+        1024 * 1024 * 200,
+        BufferingType.preserved,
+        0.5,
+        decoded.sampleRate,
+        decoded.channels,
+        BufferType.f32le.value,
+        null,
+        null,
+      );
+
+      if (ret.error != PlayerErrors.noError) {
+        return ret;
+      }
+
+      final pcmBytes = decoded.samples.buffer.asUint8List();
+      for (var offset = 0; offset < pcmBytes.length; offset += chunkSize) {
+        final end = (offset + chunkSize < pcmBytes.length)
+            ? offset + chunkSize
+            : pcmBytes.length;
+        final chunk = Uint8List.sublistView(pcmBytes, offset, end);
+
+        final error = SoLoudController().soLoudFFI.addAudioDataStream(
+          ret.soundHash.hash,
+          chunk,
+        );
+
+        if (error != PlayerErrors.noError) {
+          SoLoudController().soLoudFFI.disposeSound(ret.soundHash);
+          return (error: error, soundHash: const SoundHash.invalid());
+        }
+
+        if (end < pcmBytes.length) {
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+
+      final endError = SoLoudController().soLoudFFI.setDataIsEnded(
+        ret.soundHash,
+      );
+      if (endError != PlayerErrors.noError) {
+        SoLoudController().soLoudFFI.disposeSound(ret.soundHash);
+        return (error: endError, soundHash: const SoundHash.invalid());
+      }
+
+      return ret;
+    }
+  }
+
   // Create a buffer stream with auto-detection and preserved buffering.
   final ret = SoLoudController().soLoudFFI.setBufferStream(
     // 200 MB max buffer size, not allocated, just a limit for the stream
@@ -432,6 +520,7 @@ interface class SoLoud {
     bool lowLatency = false,
     AndroidAAudioAttributes androidAAudioAttributes =
         AndroidAAudioAttributes.mediaMusic,
+    LinuxAudioBackend linuxAudioBackend = LinuxAudioBackend.auto,
     int? devicePeriodFrames,
     int? renderAheadFrames,
   }) {
@@ -447,6 +536,7 @@ interface class SoLoud {
       channels: channels,
       lowLatency: lowLatency,
       androidAAudioAttributes: androidAAudioAttributes,
+      linuxAudioBackend: linuxAudioBackend,
       devicePeriodFrames: devicePeriodFrames,
       renderAheadFrames: renderAheadFrames,
     );
@@ -468,6 +558,7 @@ interface class SoLoud {
     required Channels channels,
     required bool lowLatency,
     required AndroidAAudioAttributes androidAAudioAttributes,
+    required LinuxAudioBackend linuxAudioBackend,
     required int? devicePeriodFrames,
     required int? renderAheadFrames,
   }) async {
@@ -491,6 +582,7 @@ interface class SoLoud {
       channels: channels,
       lowLatency: lowLatency,
       androidAAudioAttributes: androidAAudioAttributes,
+      linuxAudioBackend: linuxAudioBackend,
       devicePeriodFrames: devicePeriodFrames,
       renderAheadFrames: renderAheadFrames,
     );
@@ -506,6 +598,7 @@ interface class SoLoud {
     bool lowLatency = true,
     AndroidAAudioAttributes androidAAudioAttributes =
         AndroidAAudioAttributes.mediaMusic,
+    LinuxAudioBackend linuxAudioBackend = LinuxAudioBackend.auto,
     int? devicePeriodFrames,
     int? renderAheadFrames,
   }) async {
@@ -523,7 +616,13 @@ interface class SoLoud {
     // Do not expose a previous callback registration as ready while this
     // initialization is replacing the native engine and callbacks.
     _nativeCallbacksInitialized = false;
-    final nativeIsInitialized = _controller.soLoudFFI.isInited();
+    final bool nativeIsInitialized;
+    try {
+      nativeIsInitialized = _controller.soLoudFFI.isInited();
+    } catch (e) {
+      _checkAndLogMissingSystemLibsError(e);
+      rethrow;
+    }
 
     // Removing these asserts because they could not be true after a
     // hot restart or after calling deinit(). Discussed in #452.
@@ -584,6 +683,8 @@ interface class SoLoud {
     _controller.soLoudFFI.setAndroidAAudioAttributes(
       androidAAudioAttributes == AndroidAAudioAttributes.mediaMusic,
     );
+    _log.info('Setting Linux audio backend to $linuxAudioBackend');
+    await _controller.soLoudFFI.setLinuxAudioBackend(linuxAudioBackend);
 
     // The blocking native engine/device initialization runs off the UI thread
     // (via a worker isolate inside the binding) so it no longer freezes the app
@@ -682,6 +783,22 @@ interface class SoLoud {
     }
   }
 
+  /// Sets the Linux audio backend ([LinuxAudioBackend.auto],
+  /// [LinuxAudioBackend.alsa], [LinuxAudioBackend.pulseAudio], or
+  /// [LinuxAudioBackend.jack]).
+  ///
+  /// When called before [init], sets the backend that will be used when
+  /// initialized. When called while the engine is running, dynamically
+  /// switches the output device. Has no effect on non-Linux platforms.
+  Future<void> setLinuxAudioBackend(LinuxAudioBackend backend) async {
+    _log.info('Setting Linux audio backend to $backend');
+    final error = await _controller.soLoudFFI.setLinuxAudioBackend(backend);
+    _logPlayerError(error, from: 'setLinuxAudioBackend() result');
+    if (error != PlayerErrors.noError) {
+      throw SoLoudCppException.fromPlayerError(error);
+    }
+  }
+
   /// Stops the audio output device without deinitializing the engine.
   ///
   /// Only the underlying audio device is stopped. Loaded [AudioSource]s, active
@@ -744,6 +861,87 @@ interface class SoLoud {
     }
   }
 
+  void _checkAndLogMissingSystemLibsError(Object e) {
+    if (kIsWeb) return;
+    final msg = e.toString().toLowerCase();
+    final isLibMissing =
+        msg.contains('failed to load dynamic library') ||
+        msg.contains('cannot open shared object') ||
+        msg.contains('image not found') ||
+        msg.contains('specified module could not be found') ||
+        msg.contains('libogg') ||
+        msg.contains('libvorbis') ||
+        msg.contains('libopus') ||
+        msg.contains('libflac') ||
+        msg.contains('ogg.dll') ||
+        msg.contains('vorbis.dll') ||
+        msg.contains('opus.dll') ||
+        msg.contains('flac.dll');
+
+    if (!isLibMissing) return;
+
+    final platformName = switch (defaultTargetPlatform) {
+      TargetPlatform.android => 'Android',
+      TargetPlatform.iOS => 'iOS',
+      TargetPlatform.linux => 'Linux',
+      TargetPlatform.macOS => 'macOS',
+      TargetPlatform.windows => 'Windows',
+      TargetPlatform.fuchsia => 'Fuchsia',
+    };
+
+    final buffer = StringBuffer()
+      ..writeln(
+        '\n[flutter_soloud] ERROR: Failed to load flutter_soloud native '
+        'library while running on $platformName.\n'
+        'This typically occurs when `<platform>_use_system_libs: true` is '
+        'configured in `pubspec.yaml`\n'
+        'but the required system Xiph audio libraries (Ogg, Vorbis, Opus, '
+        'FLAC) are not installed on this system.\n',
+      );
+
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.linux:
+        buffer.writeln(
+          'To install the required libraries on Linux:\n'
+          '  - Debian / Ubuntu / Raspberry Pi OS:\n'
+          '      sudo apt update && sudo apt install libogg0 libvorbis0a '
+          'libvorbisfile3 libvorbisenc2 libopus0 libflac12\n'
+          '  - Arch Linux / Manjaro:\n'
+          '      sudo pacman -S libogg libvorbis opus flac\n'
+          '  - Fedora / RHEL:\n'
+          '      sudo dnf install libogg libvorbis opus flac\n',
+        );
+      case TargetPlatform.macOS:
+        buffer.writeln(
+          'To install the required libraries on macOS (Homebrew):\n'
+          '  brew install libogg libvorbis opus flac\n',
+        );
+      case TargetPlatform.windows:
+        buffer.writeln(
+          'To install the required libraries on Windows:\n'
+          '  - via vcpkg (use :x64-windows or :arm64-windows):\n'
+          '      vcpkg install libogg:x64-windows libvorbis:x64-windows '
+          'opus:x64-windows flac:x64-windows\n'
+          '  - or download prebuilt binaries and place them in PATH:\n'
+          '      https://docs.page/alnitak/flutter_soloud_docs/get_started/xiph_libs\n',
+        );
+      case TargetPlatform.android:
+      case TargetPlatform.fuchsia:
+      case TargetPlatform.iOS:
+        break;
+    }
+
+    buffer.writeln(
+      'Alternatively, remove `<platform>_use_system_libs: true` from your '
+      '`pubspec.yaml`\n'
+      'to automatically bundle the prebuilt Xiph libraries without any system '
+      'dependencies.\n',
+    );
+
+    debugPrint(buffer.toString());
+    _log.severe(buffer.toString());
+  }
+
   /// Gets the current state of the audio output device.
   ///
   /// This reports miniaudio's actual current device state, not a pending
@@ -763,7 +961,12 @@ interface class SoLoud {
   /// Lists all OS available playback devices.
   /// Could be called safely even if the engin has not been initialized yet.
   List<PlaybackDevice> listPlaybackDevices() {
-    return _controller.soLoudFFI.listPlaybackDevices();
+    try {
+      return _controller.soLoudFFI.listPlaybackDevices();
+    } catch (e) {
+      _checkAndLogMissingSystemLibsError(e);
+      rethrow;
+    }
   }
 
   /// Stops the engine and disposes of all resources, including sounds.
@@ -835,6 +1038,20 @@ interface class SoLoud {
     // invoke a callback while its owning NativeCallable is being closed.
     _controller.soLoudFFI.disposeNativeCallables();
     _activeSounds.clear();
+
+    // Loads still in flight can no longer receive their file-loaded callback;
+    // fail them instead of leaving their futures pending forever.
+    final pendingLoads = loadedFileCompleters.values.toList();
+    loadedFileCompleters.clear();
+    for (final completer in pendingLoads) {
+      if (!completer.isCompleted) {
+        completer.completeError(
+          const SoLoudNotInitializedException(
+            'The engine was deinitialized while the sound was loading.',
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _waitForInitializationTeardownAndThrow() async {
@@ -1465,16 +1682,6 @@ interface class SoLoud {
       throw const SoLoudNotInitializedException();
     }
 
-    var forcedFormat = format;
-    if (format == BufferType.opus) {
-      forcedFormat = BufferType.auto;
-      debugPrint(
-        'BufferType.opus has been deprecated. Use "BufferType.auto" '
-        'instead which will automatically determine from MP3, OGG Opus '
-        'or OGG Vorbis.',
-      );
-    }
-
     // Only [maxBufferSizeDuration] or [maxBufferSizeBytes] must be set.
     assert(
       maxBufferSizeDuration == null || maxBufferSizeBytes == null,
@@ -1497,7 +1704,7 @@ interface class SoLoud {
       bufferingTimeNeeds,
       sampleRate,
       channels.count,
-      forcedFormat.value,
+      format.value,
       onBuffering,
       onMetadata == null
           ? null
@@ -3775,6 +3982,42 @@ interface class SoLoud {
       throw const SoLoudNotInitializedException();
     }
     _controller.soLoudFFI.setFftSmoothing(smooth);
+  }
+
+  double _minDecibels = -100;
+  double _maxDecibels = -30;
+
+  /// Minimum power value in decibels for FFT analysis data.
+  /// Conforms to W3C Web Audio API (default is -100.0 dB).
+  double get minDecibels => _minDecibels;
+
+  /// Maximum power value in decibels for FFT analysis data.
+  /// Conforms to W3C Web Audio API (default is -30.0 dB).
+  double get maxDecibels => _maxDecibels;
+
+  /// Sets the decibel range for FFT magnitude normalization.
+  ///
+  /// Conforms to the W3C Web Audio API AnalyserNode specification:
+  /// - https://www.w3.org/TR/webaudio/#dom-analysernode-mindecibels
+  /// - https://www.w3.org/TR/webaudio/#dom-analysernode-maxdecibels
+  ///
+  /// [minDecibels] default is -100.0 dB.
+  /// [maxDecibels] default is -30.0 dB.
+  /// Throws [SoLoudNotInitializedException] if the engine is not initialized.
+  /// Throws [ArgumentError] if [minDecibels] >= [maxDecibels].
+  void setFftDecibelRange(double minDecibels, double maxDecibels) {
+    if (!isInitialized) {
+      throw const SoLoudNotInitializedException();
+    }
+    if (minDecibels >= maxDecibels) {
+      throw ArgumentError(
+        'minDecibels ($minDecibels) must be less than '
+        'maxDecibels ($maxDecibels)',
+      );
+    }
+    _minDecibels = minDecibels;
+    _maxDecibels = maxDecibels;
+    _controller.soLoudFFI.setFftDecibelRange(minDecibels, maxDecibels);
   }
 
   // ///////////////////////////////////////

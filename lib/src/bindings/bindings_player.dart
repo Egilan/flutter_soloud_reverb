@@ -204,6 +204,15 @@ abstract class FlutterSoLoud {
   @mustBeOverridden
   void setAndroidAAudioAttributes(bool managed);
 
+  /// Linux only: choose the audio backend ([LinuxAudioBackend.auto],
+  /// [LinuxAudioBackend.alsa], [LinuxAudioBackend.pulseAudio], or
+  /// [LinuxAudioBackend.jack]).
+  /// When called before [initEngine], sets the backend for initialization.
+  /// When called while the engine is running, dynamically switches the output
+  /// device. No effect on other platforms.
+  @mustBeOverridden
+  FutureOr<PlayerErrors> setLinuxAudioBackend(LinuxAudioBackend backend);
+
   /// Set how long the audio output device keeps running while the engine is
   /// idle (no active voices) before it is automatically stopped, on every
   /// platform. A `null` [timeout] keeps the device running indefinitely while
@@ -392,6 +401,12 @@ abstract class FlutterSoLoud {
     required int soundHash,
     required String path,
   });
+
+  /// Decodes in-memory audio data using browser Web Audio API on the web.
+  /// Returns null on non-web platforms or when decoding fails.
+  @mustBeOverridden
+  Future<({int sampleRate, int channels, Float32List samples})?>
+  decodeAudioDataWeb(Uint8List bytes);
 
   /// Get the current stream time consumed in seconds of this sound of
   /// type `BufferingType.RELEASED` with hash [hash].
@@ -894,6 +909,10 @@ abstract class FlutterSoLoud {
   /// [smooth] must be in the [0.0 ~ 1.0] range.
   @mustBeOverridden
   void setFftSmoothing(double smooth);
+
+  /// Sets the decibel range for FFT magnitude normalization.
+  @mustBeOverridden
+  void setFftDecibelRange(double minDecibels, double maxDecibels);
 
   /// Sets the callback receiving audio visualization data packets from native.
   @mustBeOverridden

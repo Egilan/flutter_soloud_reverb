@@ -154,6 +154,9 @@ typedef enum SoundType {
   TYPE_LIBPD
 } SoundType_t;
 
+/// WARNING: Keep these in sync with `FilterType` in
+/// `lib/src/filters/filters.dart`. Append new filters at the end only: the
+/// values are passed over the ABI as plain integers.
 typedef enum FilterType {
   BiquadResonantFilter,
   EchoFilter,
@@ -167,6 +170,8 @@ typedef enum FilterType {
   LimiterFilter,
   CompressorFilter,
   ParametricEQFilter,
+  AmplitudeModulatorFilter,
+  // fork filters
   ReverbScFilter,
   ConvolutionFilter,
   DattorroFilter,
@@ -179,8 +184,7 @@ typedef enum BufferType {
   PCM_S8 = 1,
   PCM_S16LE = 2,
   PCM_S32LE = 3,
-  OPUS = 4,
-  AUTO = 5,
+  AUTO = 4,
 } BufferType_t;
 
 /// WARNING: Keep these in sync with `lib/src/enums.dart`.
@@ -238,5 +242,19 @@ typedef void (*dartVisualizationCallback_t)(
     int32_t waveSamples,
     const float **fftDataPerChannel,
     int32_t fftSamples);
+
+/// Linux audio backends.
+///
+/// WARNING: Keep these in sync with `lib/src/enums.dart`.
+typedef enum LinuxAudioBackend {
+  /// Let miniaudio choose the default backend (ALSA first, then PulseAudio, then JACK).
+  linuxBackendAuto = 0,
+  /// Advanced Linux Sound Architecture
+  linuxBackendAlsa = 1,
+  /// PulseAudio sound server
+  linuxBackendPulseAudio = 2,
+  /// JACK Audio Connection Kit
+  linuxBackendJack = 3,
+} LinuxAudioBackend_t;
 
 #endif // ENUMS_H

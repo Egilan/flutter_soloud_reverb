@@ -461,6 +461,12 @@ class FlutterSoLoudWeb extends FlutterSoLoud {
   }
 
   @override
+  FutureOr<PlayerErrors> setLinuxAudioBackend(LinuxAudioBackend backend) {
+    // No-op on web: Linux audio backend selection is Linux-only.
+    return PlayerErrors.noError;
+  }
+
+  @override
   void setAudioDeviceIdleTimeout(Duration? timeout) {
     // No-op on web: the device is always kept running there (the idle-pause
     // is disabled on web to avoid stale-buffer glitches), so the idle timeout
@@ -926,6 +932,10 @@ class FlutterSoLoudWeb extends FlutterSoLoud {
   }) {
     return PlayerErrors.notImplemented;
   }
+
+  @override
+  Future<({int sampleRate, int channels, Float32List samples})?>
+  decodeAudioDataWeb(Uint8List bytes) => jsDecodeAudioDataWeb(bytes);
 
   @override
   ({PlayerErrors error, double value}) getStreamTimeConsumed(
@@ -1453,6 +1463,11 @@ class FlutterSoLoudWeb extends FlutterSoLoud {
   @override
   void setFftSmoothing(double smooth) {
     wasmSetFftSmoothing(smooth);
+  }
+
+  @override
+  void setFftDecibelRange(double minDecibels, double maxDecibels) {
+    wasmSetFftDecibelRange(minDecibels, maxDecibels);
   }
 
   @override

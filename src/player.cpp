@@ -14,6 +14,7 @@
 #include "synth/basic_wave.h"
 #include "synth/soloud_libpd.h"
 #include "soloud/src/backend/miniaudio/miniaudio.h"
+#include "native_audio_decoder.h"
 
 #include <algorithm>
 #include <chrono>
@@ -46,8 +47,10 @@ namespace
     // deinit/reinit cycle preserves the user's timeout policy.
     std::atomic<int64_t> gAudioDeviceIdleTimeoutMs{kDefaultIdleTimeoutMs};
 
+    /// Reads the file, or only its first [maxBytes] bytes when non-zero.
     bool readFileBytes(const std::string &filePath,
-                       std::vector<unsigned char> &bytes)
+                       std::vector<unsigned char> &bytes,
+                       size_t maxBytes = 0)
     {
         std::ifstream file(filePath, std::ios::binary | std::ios::ate);
         if (!file.good())
@@ -55,10 +58,14 @@ namespace
             return false;
         }
 
-        const std::streamoff fileSize = file.tellg();
+        std::streamoff fileSize = file.tellg();
         if (fileSize <= 0)
         {
             return false;
+        }
+        if (maxBytes > 0 && fileSize > static_cast<std::streamoff>(maxBytes))
+        {
+            fileSize = static_cast<std::streamoff>(maxBytes);
         }
 
         bytes.resize(static_cast<size_t>(fileSize));
@@ -279,6 +286,8 @@ void Player::setStateChangedCallback(void (*stateChangedCallback)(unsigned int))
 // Defined in the miniaudio backend (soloud_miniaudio.cpp). Forward-declared
 // here so we don't need to pull in the backend-internal header.
 namespace SoLoud { void miniaudio_setLowLatency(bool aLowLatency); }
+namespace SoLoud { void miniaudio_setLinuxAudioBackend(int aBackend); }
+namespace SoLoud { ma_result miniaudio_listPlaybackDevices(std::vector<ma_device_info> &aDevices); }
 namespace SoLoud { SoLoud::result miniaudio_stopAudioDevice(); }
 namespace SoLoud { SoLoud::result miniaudio_startAudioDevice(); }
 namespace SoLoud { unsigned int miniaudio_getAudioDeviceState(); }
@@ -511,58 +520,83 @@ PlayerErrors Player::changeDevice(int deviceID)
     return changeResult;
 }
 
+PlayerErrors Player::setLinuxAudioBackend(LinuxAudioBackend backend)
+{
+#if (defined(__linux__) || defined(__LINUX__)) && !defined(__ANDROID__)
+    SoLoud::miniaudio_setLinuxAudioBackend(static_cast<int>(backend));
+
+    // If the engine is not initialized, the backend is stored and will be used when initialized.
+    if (!mInited.load(std::memory_order_acquire))
+    {
+        return noError;
+    }
+
+    bool shouldStartReplacement = false;
+    PlayerErrors changeResult = noError;
+    {
+        std::lock_guard<std::mutex> operationLock(
+            mDeviceLifecycleOperationMutex);
+        if (!mInited.load(std::memory_order_acquire) ||
+            !mLifecycleRequestsAccepted.load(std::memory_order_acquire))
+            return backendNotInited;
+
+        const uint64_t token = currentDeviceRequestGeneration();
+        const AudioDeviceState previousState = getAudioDeviceState();
+        shouldStartReplacement =
+            soloud.getActiveVoiceCount() != 0 ||
+            mIdleTimeoutMs.load(std::memory_order_acquire) < 0 ||
+            previousState == audioDeviceStarted ||
+            previousState == audioDeviceStarting;
+
+        if (!cancelSupersededDeviceRequests(token))
+        {
+            shouldStartReplacement = true;
+        }
+
+        const SoLoud::result result =
+            soloud.miniaudio_changeLinuxBackend(static_cast<int>(backend));
+
+        if (result != SoLoud::SO_NO_ERROR)
+            changeResult = audioDeviceFailedToStart;
+        else if (shouldStartReplacement)
+        {
+            changeResult = performAudioDeviceStart();
+        }
+    }
+
+    if (changeResult == noError && shouldStartReplacement)
+        evaluateAudioDeviceIdle();
+    return changeResult;
+#else
+    (void)backend;
+    return noError;
+#endif
+}
+
 // List available playback devices.
 std::vector<PlaybackDevice> Player::listPlaybackDevices()
 {
-    // printf("***************** LIST DEVICES START\n");
-    ma_context context;
-    ma_uint32 playbackCount;
-    // Both info arrays belong to `context` and are freed by `ma_context_uninit`
-    // below, so they must stay local: keeping them alive past this function
-    // (as a member) would only leave a dangling pointer behind.
-    ma_device_info *pPlaybackInfos;
-    ma_device_info *pCaptureInfos;
-    ma_uint32 captureCount;
     std::vector<PlaybackDevice> ret;
-    ma_result result;
-    if ((result = ma_context_init(NULL, 0, NULL, &context)) != MA_SUCCESS)
-    {
-        // Failed to initialize audio context.
-        return ret;
-    }
-
-    if ((result = ma_context_get_devices(
-             &context,
-             &pPlaybackInfos,
-             &playbackCount,
-             &pCaptureInfos,
-             &captureCount)) != MA_SUCCESS)
+    // Enumerated by the backend so the list comes from the same audio backend
+    // the engine opens devices on: the IDs below are only meaningful to that
+    // backend, and `init()` / `changeDevice()` hand them straight to it.
+    std::vector<ma_device_info> infos;
+    const ma_result result = SoLoud::miniaudio_listPlaybackDevices(infos);
+    if (result != MA_SUCCESS)
     {
         printf("Failed to get devices %d\n", result);
-        ma_context_uninit(&context);
         return ret;
     }
 
-    // Loop over each device info and do something with it. Here we just print
-    // the name with their index. You may want
-    // to give the user the opportunity to choose which device they'd prefer.
-    for (ma_uint32 i = 0; i < playbackCount; i++)
+    for (size_t i = 0; i < infos.size(); i++)
     {
-        // printf("######%s %d - %s\n",
-        //        pPlaybackInfos[i].isDefault ? " X" : "-",
-        //        i,
-        //        pPlaybackInfos[i].name);
         PlaybackDevice cd;
-        // `std::string` takes a copy: the source dies with the context, and a
-        // `strdup()` here would leak since nothing ever freed these names.
-        cd.name = pPlaybackInfos[i].name;
-        cd.isDefault = pPlaybackInfos[i].isDefault;
-        cd.id = i;
-        cd.deviceId = pPlaybackInfos[i].id; // Copy the device ID
+        cd.name = infos[i].name;
+        cd.isDefault = infos[i].isDefault;
+        cd.id = (unsigned int)i;
+        cd.deviceId = infos[i].id; // Copy the device ID
         ret.push_back(cd);
     }
-    // printf("***************** LIST DEVICES END\n");
-    ma_context_uninit(&context);
     return ret;
 }
 
@@ -707,10 +741,25 @@ PlayerErrors Player::loadFile(
     PlayerErrors loadError = fromSoLoudError(result);
     if (result != SoLoud::SO_NO_ERROR)
     {
-        std::vector<unsigned char> bytes;
-        if (readFileBytes(completeFileName, bytes) && isOggXiphBytes(bytes))
+        // Sniff the header first so non-Ogg fallbacks don't read the whole file.
+        std::vector<unsigned char> header;
+        if (readFileBytes(completeFileName, header, 64))
         {
-            loadError = loadOggXiphBufferStream(this, newSound.get(), bytes);
+            std::vector<unsigned char> bytes;
+            if (header.size() >= 4 && std::memcmp(header.data(), "OggS", 4) == 0 &&
+                readFileBytes(completeFileName, bytes) && isOggXiphBytes(bytes))
+            {
+                loadError = loadOggXiphBufferStream(this, newSound.get(), bytes);
+            }
+            else if (!loadIntoMem && NativeAudioDecoder::isSupportedNativeFormat(header.data(), header.size()))
+            {
+                // Native formats (M4A/MP4, AAC, AC-3, E-AC-3) have no streaming
+                // decoder for LoadMode.disk: decode the whole file to PCM instead.
+                newSound.get()->sound = std::make_unique<SoLoud::Wav>();
+                newSound.get()->soundType = TYPE_WAV;
+                result = static_cast<SoLoud::Wav *>(newSound.get()->sound.get())->load(completeFileName.c_str());
+                loadError = fromSoLoudError(result);
+            }
         }
     }
 
@@ -791,6 +840,13 @@ PlayerErrors Player::loadMem(
         if (isOggXiphBytes(bytes))
         {
             loadError = loadOggXiphBufferStream(this, newSound.get(), bytes);
+        }
+        else if (!loadIntoMem && NativeAudioDecoder::isSupportedNativeFormat(mem, length))
+        {
+            newSound.get()->sound = std::make_unique<SoLoud::Wav>();
+            newSound.get()->soundType = TYPE_WAV;
+            result = static_cast<SoLoud::Wav *>(newSound.get()->sound.get())->loadMem(mem, length, true, true);
+            loadError = fromSoLoudError(result);
         }
     }
 

@@ -515,6 +515,14 @@ class FlutterSoLoudFfi extends FlutterSoLoud {
   }
 
   @override
+  Future<PlayerErrors> setLinuxAudioBackend(LinuxAudioBackend backend) async {
+    final ret = await Isolate.run(
+      () => native.setLinuxAudioBackend(backend.value),
+    );
+    return PlayerErrors.values[ret.value];
+  }
+
+  @override
   void setAudioDeviceIdleTimeout(Duration? timeout) {
     // Map the Dart Duration to the native signed-millisecond convention: null
     // (keep alive indefinitely) -> -1, and any finite duration to its
@@ -841,6 +849,10 @@ class FlutterSoLoudFfi extends FlutterSoLoud {
     calloc.free(cString);
     return PlayerErrors.values[e];
   }
+
+  @override
+  Future<({int sampleRate, int channels, Float32List samples})?>
+  decodeAudioDataWeb(Uint8List bytes) async => null;
 
   @override
   ({PlayerErrors error, double value}) getStreamTimeConsumed(
@@ -1356,6 +1368,11 @@ class FlutterSoLoudFfi extends FlutterSoLoud {
   @override
   void setFftSmoothing(double smooth) {
     return native.setFftSmoothing(smooth);
+  }
+
+  @override
+  void setFftDecibelRange(double minDecibels, double maxDecibels) {
+    return native.setFftDecibelRange(minDecibels, maxDecibels);
   }
 
   @override

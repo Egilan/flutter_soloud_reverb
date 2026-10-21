@@ -227,6 +227,19 @@ PlayerErrors initEngine(
 @ffi.Native<ffi.Void Function(ffi.UnsignedInt)>()
 external void setAndroidAAudioAttributes(int managed);
 
+/// Linux only: choose the audio backend (0 = Auto [ALSA->PulseAudio->JACK],
+/// 1 = ALSA, 2 = PulseAudio, 3 = JACK).
+/// When called before initEngine(), sets the backend for initialization.
+/// When called while the engine is running, dynamically switches the output device.
+/// No effect on other platforms.
+@ffi.Native<ffi.UnsignedInt Function(ffi.UnsignedInt)>(
+  symbol: 'setLinuxAudioBackend',
+)
+external int _setLinuxAudioBackend(int backend);
+
+PlayerErrors setLinuxAudioBackend(int backend) =>
+    PlayerErrors.fromValue(_setLinuxAudioBackend(backend));
+
 /// Set how long the audio output device keeps running while the engine is
 /// idle (no active voices) before it is automatically stopped, on every
 /// platform. [timeoutMs] < 0 keeps the device running indefinitely while
@@ -1383,6 +1396,11 @@ external int getVisualizationEnabled();
 /// 1 = full smooth
 @ffi.Native<ffi.Void Function(ffi.Float)>()
 external void setFftSmoothing(double smooth);
+
+/// Set the decibel range [minDecibels, maxDecibels] for FFT normalization.
+/// Conforms to W3C Web Audio API (default: minDecibels = -100.0f, maxDecibels = -30.0f).
+@ffi.Native<ffi.Void Function(ffi.Float, ffi.Float)>()
+external void setFftDecibelRange(double minDecibels, double maxDecibels);
 
 /// Get the sound length in seconds
 ///
@@ -2956,7 +2974,11 @@ enum DetectedTypeFFI {
   OGG_FLAC(3),
   MP3_WITH_ID3(4),
   MP3_STREAM(5),
-  WAV(6);
+  WAV(6),
+  M4A(7),
+  AAC(8),
+  AC3(9),
+  EAC3(10);
 
   final int value;
   const DetectedTypeFFI(this.value);
@@ -2969,6 +2991,10 @@ enum DetectedTypeFFI {
     4 => MP3_WITH_ID3,
     5 => MP3_STREAM,
     6 => WAV,
+    7 => M4A,
+    8 => AAC,
+    9 => AC3,
+    10 => EAC3,
     _ => throw ArgumentError('Unknown value for DetectedTypeFFI: $value'),
   };
 }
@@ -3151,6 +3177,9 @@ typedef DartdartOnAudioDurationCallback_tFunction =
 typedef dartOnAudioDurationCallback_t =
     ffi.Pointer<ffi.NativeFunction<dartOnAudioDurationCallback_tFunction>>;
 
+/// WARNING: Keep these in sync with `FilterType` in
+/// `lib/src/filters/filters.dart`. Append new filters at the end only: the
+/// values are passed over the ABI as plain integers.
 enum FilterType {
   BiquadResonantFilter(0),
   EchoFilter(1),
@@ -3163,7 +3192,14 @@ enum FilterType {
   PitchShiftFilter(8),
   LimiterFilter(9),
   CompressorFilter(10),
-  ParametricEQFilter(11);
+  ParametricEQFilter(11),
+  AmplitudeModulatorFilter(12),
+
+  // FORK: hand-added (keep in sync with src/enums.h; re-apply after ffigen).
+  ReverbScFilter(13),
+  ConvolutionFilter(14),
+  DattorroFilter(15),
+  HrtfFilter(16);
 
   final int value;
   const FilterType(this.value);
@@ -3181,6 +3217,11 @@ enum FilterType {
     9 => LimiterFilter,
     10 => CompressorFilter,
     11 => ParametricEQFilter,
+    12 => AmplitudeModulatorFilter,
+    13 => ReverbScFilter,
+    14 => ConvolutionFilter,
+    15 => DattorroFilter,
+    16 => HrtfFilter,
     _ => throw ArgumentError('Unknown value for FilterType: $value'),
   };
 }
