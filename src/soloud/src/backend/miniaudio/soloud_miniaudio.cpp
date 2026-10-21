@@ -74,11 +74,12 @@ namespace SoLoud
 #include <thread>
 #include <mutex>
 #include "soloud_common.h"
+#include "../../../../mixeroutput/mixer_output.h"
 #if defined(_WIN32) || defined(_WIN64)
-#  include <windows.h>
+#include <windows.h>
 #else
-#  include <pthread.h>
-#  include <sys/resource.h>
+#include <pthread.h>
+#include <sys/resource.h>
 #endif
 
 namespace SoLoud
@@ -115,14 +116,22 @@ namespace SoLoud
     result soloud_miniaudio_pause(SoLoud::Soloud *aSoloud);
     result soloud_miniaudio_resume(SoLoud::Soloud *aSoloud);
     result miniaudio_ensure_thread_device_started();
-    static bool gDeviceStartDeferred = false; // Track deferred device start on Windows
-    static bool gDeviceInitDeferred = false;  // Track deferred device init on Windows
-    static bool gDeviceInitialized = false;   // Track if device is actually initialized
-    static std::thread* gInitThread = nullptr; // Background thread for device init
-    static std::mutex gInitMutex; // Protect device init state
-    
+    static bool gDeviceStartDeferred = false;  // Track deferred device start on Windows
+    static bool gDeviceInitDeferred = false;   // Track deferred device init on Windows
+    static bool gDeviceInitialized = false;    // Track if device is actually initialized
+    static std::thread *gInitThread = nullptr; // Background thread for device init
+    static std::mutex gInitMutex;              // Protect device init state
+    // Serializes every operation that touches `gDevice`: pause, resume, the
+    // device swap in miniaudio_changeDevice_impl() and teardown in
+    // soloud_miniaudio_deinit(). Any two of these running at once act on a
+    // half-initialized or already-freed device. Note this is NOT SoLoud's
+    // audio-thread mutex and must not be confused with it: the data callback
+    // never takes this one, so holding it cannot starve the audio thread.
+    static std::mutex gDeviceOpsMutex;
+
     // Configuration to store for deferred initialization
-    struct DeferredDeviceConfig {
+    struct DeferredDeviceConfig
+    {
         ma_device_config config;
         ma_context_config contextConfig;
         bool useContext;
@@ -131,7 +140,7 @@ namespace SoLoud
     static DeferredDeviceConfig gDeferredConfig;
 
     // Added by Marco Bavagnoli
-    void on_notification(const ma_device_notification* pNotification)
+    void on_notification(const ma_device_notification *pNotification)
     {
         MA_ASSERT(pNotification != NULL);
 
@@ -143,46 +152,58 @@ namespace SoLoud
 
         switch (pNotification->type)
         {
-            case ma_device_notification_type_started:
-            {
-                gDeviceStopped = false;
-                if (soloud->_stateChangedCallback != nullptr) soloud->_stateChangedCallback(0);
-            } break;
+        case ma_device_notification_type_started:
+        {
+            gDeviceStopped = false;
+            if (soloud->_stateChangedCallback != nullptr)
+                soloud->_stateChangedCallback(0);
+        }
+        break;
 
-            case ma_device_notification_type_stopped:
-            {
-                gDeviceStopped = true;
-                if (soloud->_stateChangedCallback != nullptr) soloud->_stateChangedCallback(1);
-            } break;
+        case ma_device_notification_type_stopped:
+        {
+            gDeviceStopped = true;
+            if (soloud->_stateChangedCallback != nullptr)
+                soloud->_stateChangedCallback(1);
+        }
+        break;
 
-            case ma_device_notification_type_rerouted:
-            {
-                if (soloud->_stateChangedCallback != nullptr) soloud->_stateChangedCallback(2);
-            } break;
+        case ma_device_notification_type_rerouted:
+        {
+            if (soloud->_stateChangedCallback != nullptr)
+                soloud->_stateChangedCallback(2);
+        }
+        break;
 
-            case ma_device_notification_type_interruption_began:
-            {
-                // Automatically pause the audio device when the OS signals an interruption.
-                soloud_miniaudio_pause(soloud);
-                if (soloud->_stateChangedCallback != nullptr) soloud->_stateChangedCallback(3);
-            } break;
+        case ma_device_notification_type_interruption_began:
+        {
+            // Automatically pause the audio device when the OS signals an interruption.
+            soloud_miniaudio_pause(soloud);
+            if (soloud->_stateChangedCallback != nullptr)
+                soloud->_stateChangedCallback(3);
+        }
+        break;
 
-            case ma_device_notification_type_interruption_ended:
-            {
-                // On CoreAudio platforms (macOS/iOS) when the the interruption begins
-                // the device is automatically stopped (not uninited with ma_device_uninit).
-                // So we need to start it again when the interruption ends.
-                soloud->resume();
-                if (soloud->_stateChangedCallback != nullptr)
-                    soloud->_stateChangedCallback(4);
-            } break;
+        case ma_device_notification_type_interruption_ended:
+        {
+            // On CoreAudio platforms (macOS/iOS) when the the interruption begins
+            // the device is automatically stopped (not uninited with ma_device_uninit).
+            // So we need to start it again when the interruption ends.
+            soloud->resume();
+            if (soloud->_stateChangedCallback != nullptr)
+                soloud->_stateChangedCallback(4);
+        }
+        break;
 
-            case ma_device_notification_type_unlocked:
-            {
-                if (soloud->_stateChangedCallback != nullptr) soloud->_stateChangedCallback(5);
-            } break;
+        case ma_device_notification_type_unlocked:
+        {
+            if (soloud->_stateChangedCallback != nullptr)
+                soloud->_stateChangedCallback(5);
+        }
+        break;
 
-            default: break;
+        default:
+            break;
         }
     }
 
@@ -202,20 +223,25 @@ namespace SoLoud
     void soloud_miniaudio_audiomixer(ma_device* pDevice, void* pOutput, const void* pInput, ma_uint32 frameCount)
     {
         static bool first_call = true;
-        if (first_call) {
+        if (first_call)
+        {
 #ifdef __ANDROID__
             int policy;
             struct sched_param param;
-            if (pthread_getschedparam(pthread_self(), &policy, &param) == 0) {
+            if (pthread_getschedparam(pthread_self(), &policy, &param) == 0)
+            {
                 // Attempt to elevate to Realtime FIFO
                 param.sched_priority = 1;
-                if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &param) != 0) {
-                    if (pthread_setschedparam(pthread_self(), SCHED_RR, &param) != 0) {
+                if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &param) != 0)
+                {
+                    if (pthread_setschedparam(pthread_self(), SCHED_RR, &param) != 0)
+                    {
                         // If denied Realtime, check if we are stuck in SCHED_BATCH (3)
                         // and try to escape to SCHED_OTHER (0)
-                        if (policy == 3) {
-                             param.sched_priority = 0;
-                             pthread_setschedparam(pthread_self(), 0, &param);
+                        if (policy == 3)
+                        {
+                            param.sched_priority = 0;
+                            pthread_setschedparam(pthread_self(), 0, &param);
                         }
                     }
                 }
@@ -227,6 +253,8 @@ namespace SoLoud
         first_call = false;
         SoLoud::Soloud *soloud = (SoLoud::Soloud *)pDevice->pUserData;
         soloud->mix((float *)pOutput, frameCount);
+
+        MixerOutput::instance().onAudioData((float *)pOutput, frameCount);
     }
 
     static void soloud_miniaudio_deinit(SoLoud::Soloud *aSoloud)
@@ -248,6 +276,11 @@ namespace SoLoud
         // destroyed SoLoud instance through the on_notification callback.
         soloud = nullptr;
 
+        // Hold the device-ops lock while tearing down the device so a
+        // concurrent soloud_miniaudio_resume() cannot call ma_device_start()
+        // on a stream that is being closed (SIGABRT crash on Android).
+        std::lock_guard<std::mutex> deviceOpsLock(gDeviceOpsMutex);
+
         if (gDeviceInitialized)
         {
             // Check if device is already stopped before calling ma_device_stop()
@@ -257,7 +290,7 @@ namespace SoLoud
             if (ma_device_get_state(&gDevice) != ma_device_state_stopped)
             {
                 ma_device_stop(&gDevice);
-                
+
                 // Wait for device to actually stop before uninitializing
                 // Timeout after 500ms to prevent infinite blocking
                 int timeoutMs = 0;
@@ -268,15 +301,15 @@ namespace SoLoud
 #if defined(_WIN32) || defined(_WIN64)
                     Sleep(1);
 #else
-                    usleep(1000);  // 1ms sleep
+                    usleep(1000); // 1ms sleep
 #endif
                     timeoutMs += 1;
                 }
             }
-            
+
             // Set flag to stopped in case notification wasn't received
             gDeviceStopped = true;
-            
+
             // From miniaudio.h doc:
             // "This will explicitly stop the device. You do not need to call `ma_device_stop()` beforehand, but it's harmless if you do."
             ma_device_uninit(&gDevice);
@@ -293,6 +326,15 @@ namespace SoLoud
     // state and keeps MPRemoteCommandCenter routing intact.
     result soloud_miniaudio_pause(SoLoud::Soloud *aSoloud)
     {
+        // Take the same device-ops lock as resume()/deinit()/changeDevice().
+        // Without it this is the one device operation that can still land on a
+        // `gDevice` another thread is swapping or tearing down — and it is the
+        // most likely one to do so, since Player's pause scheduler fires it
+        // from its own thread ~500ms after the last voice ends.
+        std::lock_guard<std::mutex> deviceOpsLock(gDeviceOpsMutex);
+        if (!gDeviceInitialized)
+            return 0; // No device to pause.
+
         if (ma_device_get_state(&gDevice) == ma_device_state_started)
         {
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
@@ -322,7 +364,29 @@ namespace SoLoud
         if (aSoloud == nullptr)
             return UNKNOWN_ERROR;
 
+        // Serialize against device teardown in soloud_miniaudio_deinit() and,
+        // on Android, against miniaudio's internal AAudio reroute job, which
+        // closes and reopens the AAudioStream on its own job thread. Starting
+        // the device while the old stream is being freed crashes with SIGABRT
+        // (CFI) inside AAudioStream_waitForStateChange.
+        std::lock_guard<std::mutex> deviceOpsLock(gDeviceOpsMutex);
+        if (!gDeviceInitialized)
+            return UNKNOWN_ERROR;
+
         // Check if device is stopped and start it if needed
+        ma_result result = MA_SUCCESS;
+#if defined(MA_HAS_AAUDIO)
+        // Only take the AAudio reroute lock when the device actually uses the
+        // AAudio backend. gDevice.aaudio shares a union with the other
+        // backends (e.g. OpenSL ES, selected at runtime on Android API <= 29),
+        // so locking rerouteLock on a non-AAudio device operates on
+        // uninitialized union memory and deadlocks.
+        // ma_device_reinit__aaudio (reroute job) and ma_device_uninit__aaudio
+        // hold this lock while closing streams; ma_device_start does not.
+        const bool isAAudio = gDevice.pContext->backend == ma_backend_aaudio;
+        if (isAAudio)
+            ma_mutex_lock(&gDevice.aaudio.rerouteLock);
+#endif
         if (ma_device_get_state(&gDevice) == ma_device_state_stopped)
         {
 #if defined(MA_APPLE_MOBILE)
@@ -340,15 +404,31 @@ namespace SoLoud
             //      against an inactive session — breaking remote command routing.
             //   3. Apple's audio interruption recovery guidelines explicitly require
             //      setActive:YES before restarting the Audio Unit.
-            @autoreleasepool {
-                [[AVAudioSession sharedInstance] setActive:YES error:nil];
+            //
+            // If the session cannot be activated (another app is holding an
+            // exclusive session, the interruption is still ongoing, ...) then
+            // starting the Audio Unit would leave it running against an
+            // inactive session and produce no audio. Report the failure to the
+            // caller instead of pretending the device was resumed.
+            bool sessionActivated = true;
+            @autoreleasepool
+            {
+                NSError *sessionError = nil;
+                sessionActivated = [[AVAudioSession sharedInstance] setActive:YES
+                                                                       error:&sessionError] == YES;
+            }
+            if (!sessionActivated)
+            {
+                return UNKNOWN_ERROR;
             }
 #endif
-            ma_result result = ma_device_start(&gDevice);
-            if (result != MA_SUCCESS)
-                return UNKNOWN_ERROR;
+            result = ma_device_start(&gDevice);
         }
-        return 0;
+#if defined(MA_HAS_AAUDIO)
+        if (isAAudio)
+            ma_mutex_unlock(&gDevice.aaudio.rerouteLock);
+#endif
+        return result == MA_SUCCESS ? 0 : UNKNOWN_ERROR;
     }
 
     result miniaudio_init(SoLoud::Soloud *aSoloud, unsigned int aFlags, unsigned int aSamplerate, unsigned int aBuffer, unsigned int aChannels, void *pPlaybackInfos_id)
@@ -357,14 +437,14 @@ namespace SoLoud
         ma_device_config deviceConfig = ma_device_config_init(ma_device_type_playback);
         if (pPlaybackInfos_id != NULL)
         {
-            deviceConfig.playback.pDeviceID = (ma_device_id*)pPlaybackInfos_id;
+            deviceConfig.playback.pDeviceID = (ma_device_id *)pPlaybackInfos_id;
         }
         deviceConfig.periodSizeInFrames = aBuffer;
-        deviceConfig.playback.format    = ma_format_f32;
-        deviceConfig.playback.channels  = aChannels;
-        deviceConfig.sampleRate         = aSamplerate;
-        deviceConfig.dataCallback       = soloud_miniaudio_audiomixer;
-        deviceConfig.pUserData          = (void *)aSoloud;
+        deviceConfig.playback.format = ma_format_f32;
+        deviceConfig.playback.channels = aChannels;
+        deviceConfig.sampleRate = aSamplerate;
+        deviceConfig.dataCallback = soloud_miniaudio_audiomixer;
+        deviceConfig.pUserData = (void *)aSoloud;
 
         // deviceConfig.aaudio.usage       = ma_aaudio_usage_default;
         // deviceConfig.aaudio.contentType = ma_aaudio_content_type_default;
@@ -387,7 +467,7 @@ namespace SoLoud
         gDeferredConfig.useContextConfig = false;
         gDeviceInitDeferred = true;
         gDeviceStartDeferred = false;
-        
+
         // On Windows, start the audio device initialization in background.
         // This ensures the device is ready by the time play() is called,
         // without blocking the main thread's message pump.
@@ -404,7 +484,8 @@ namespace SoLoud
         contextConfig.coreaudio.noAudioSessionDeactivate = true;
 
         ma_result result = ma_context_init(NULL, 0, &contextConfig, &context);
-        if (result != MA_SUCCESS) {
+        if (result != MA_SUCCESS)
+        {
             return UNKNOWN_ERROR;
         }
         if (ma_device_init(&context, &deviceConfig, &gDevice) != MA_SUCCESS)
@@ -415,7 +496,8 @@ namespace SoLoud
         gDeviceInitialized = true;
         aSoloud->postinit_internal(gDevice.sampleRate, gDevice.playback.internalPeriodSizeInFrames, aFlags, gDevice.playback.channels);
         ma_result startResult = ma_device_start(&gDevice);
-        if (startResult != MA_SUCCESS) {
+        if (startResult != MA_SUCCESS)
+        {
             soloud_platform_log("miniaudio_init: ma_device_start failed with error %d\n", startResult);
             ma_device_uninit(&gDevice);
             ma_context_uninit(&context);
@@ -424,7 +506,7 @@ namespace SoLoud
         }
         gDeviceInitDeferred = false;
         gDeviceStartDeferred = false;
-        
+
 #elif defined(__ANDROID__)
         // The performance profile is selected above from gMiniaudioLowLatency
         // (ma_performance_profile_conservative when low-latency is disabled). This
@@ -454,16 +536,19 @@ namespace SoLoud
 
         ma_backend backends[] = { ma_backend_aaudio, ma_backend_opensl };
         ma_uint32 backendCount = 2;
-        if (android_get_device_api_level() <= 29) {
+        if (android_get_device_api_level() <= 29)
+        {
             backends[0] = ma_backend_opensl;
             backendCount = 1;
         }
 
         ma_context_config contextConfig = ma_context_config_init();
-        if (ma_context_init(backends, backendCount, &contextConfig, &context) != MA_SUCCESS) {
+        if (ma_context_init(backends, backendCount, &contextConfig, &context) != MA_SUCCESS)
+        {
             return UNKNOWN_ERROR;
         }
-        if (ma_device_init(&context, &deviceConfig, &gDevice) != MA_SUCCESS) {
+        if (ma_device_init(&context, &deviceConfig, &gDevice) != MA_SUCCESS)
+        {
             ma_context_uninit(&context);
             return UNKNOWN_ERROR;
         }
@@ -475,7 +560,8 @@ namespace SoLoud
                (deviceConfig.performanceProfile == ma_performance_profile_conservative) ? "conservative" : "low_latency");
         aSoloud->postinit_internal(gDevice.sampleRate, gDevice.playback.internalPeriodSizeInFrames, aFlags, gDevice.playback.channels);
         ma_result startResult = ma_device_start(&gDevice);
-        if (startResult != MA_SUCCESS) {
+        if (startResult != MA_SUCCESS)
+        {
             soloud_platform_log("miniaudio_init: ma_device_start failed with error %d\n", startResult);
             ma_device_uninit(&gDevice);
             ma_context_uninit(&context);
@@ -484,7 +570,7 @@ namespace SoLoud
         }
         gDeviceInitDeferred = false;
         gDeviceStartDeferred = false;
-        
+
 #else
         // Linux and other platforms
         if (ma_device_init(NULL, &deviceConfig, &gDevice) != MA_SUCCESS)
@@ -494,7 +580,8 @@ namespace SoLoud
         gDeviceInitialized = true;
         aSoloud->postinit_internal(gDevice.sampleRate, gDevice.playback.internalPeriodSizeInFrames, aFlags, gDevice.playback.channels);
         ma_result startResult = ma_device_start(&gDevice);
-        if (startResult != MA_SUCCESS) {
+        if (startResult != MA_SUCCESS)
+        {
             soloud_platform_log("miniaudio_init: ma_device_start failed with error %d\n", startResult);
             ma_device_uninit(&gDevice);
             gDeviceInitialized = false;
@@ -505,8 +592,8 @@ namespace SoLoud
 #endif
 
         aSoloud->mBackendCleanupFunc = soloud_miniaudio_deinit;
-        aSoloud->mBackendPauseFunc   = soloud_miniaudio_pause;
-        aSoloud->mBackendResumeFunc  = soloud_miniaudio_resume;
+        aSoloud->mBackendPauseFunc = soloud_miniaudio_pause;
+        aSoloud->mBackendResumeFunc = soloud_miniaudio_resume;
         aSoloud->mBackendString = "MiniAudio";
         return 0;
     }
@@ -515,7 +602,7 @@ namespace SoLoud
     static void miniaudio_init_thread_func()
     {
         std::lock_guard<std::mutex> lock(gInitMutex);
-        
+
         if (!gDeviceInitDeferred)
             return;
 
@@ -526,7 +613,8 @@ namespace SoLoud
             if (ma_device_get_state(&gDevice) != ma_device_state_started)
             {
                 ma_result startResult = ma_device_start(&gDevice);
-                if (startResult != MA_SUCCESS) {
+                if (startResult != MA_SUCCESS)
+                {
                     soloud_platform_log("miniaudio_init_thread_func: ma_device_start failed with error %d\n", startResult);
                     ma_device_uninit(&gDevice);
                     gDeviceInitialized = false;
@@ -550,7 +638,7 @@ namespace SoLoud
         if (gInitThread == nullptr)
         {
             gInitThread = new std::thread(miniaudio_init_thread_func);
-            
+
             // Wait for the thread to complete (with reasonable timeout)
             // The thread uses a mutex to protect device access
             if (gInitThread && gInitThread->joinable())
@@ -564,7 +652,7 @@ namespace SoLoud
         // Verify the device is ready
         if (gDeviceInitDeferred)
             return UNKNOWN_ERROR; // Init failed
-            
+
         return 0;
     }
 
@@ -573,26 +661,46 @@ namespace SoLoud
         if (soloud == nullptr)
             return UNKNOWN_ERROR;
 
+        // Serialize the whole swap against the other operations that act on
+        // `gDevice`: soloud_miniaudio_pause(), soloud_miniaudio_resume() and
+        // soloud_miniaudio_deinit(). Between the uninit and the init below
+        // there is no device at all, and a concurrent start/stop on that torn
+        // struct is the SIGABRT documented in soloud_miniaudio_resume().
+        // This is reachable in ordinary use, not just on lifecycle events:
+        // Player's pause scheduler runs on its own thread and calls
+        // Soloud::pause() ~500ms after the last voice ends.
+        std::lock_guard<std::mutex> deviceOpsLock(gDeviceOpsMutex);
+
         // Stop the device before uninitializing to ensure clean shutdown
         if (ma_device_get_state(&gDevice) == ma_device_state_started)
         {
             ma_device_stop(&gDevice);
         }
 
-        // Lock the audio mutex to prevent race conditions during device change
-        soloud->lockAudioMutex_internal();
-
+        // SoLoud's audio-thread mutex is deliberately NOT held across the swap
+        // below, even though it guards the mixer, because it does not protect
+        // `gDevice`: the data callback reaches the engine through
+        // `pDevice->pUserData` and takes that mutex itself inside
+        // `Soloud::mix()`, and `ma_device_uninit()` already guarantees the
+        // callback has stopped before it returns. Holding it here only starves
+        // the audio thread, and on Android that is fatal: on AAudio's legacy
+        // (non-MMAP) path a stream reports STARTED only once its first data
+        // callback has run, so a held mutex makes that callback block,
+        // `ma_device_start()` time out after 5s, and the cleanup
+        // `ma_device_uninit()` then wait forever on the very callback the
+        // caller is blocking. That deadlock is the Android ANR.
         ma_device_uninit(&gDevice);
         gDeviceInitialized = false;
+        gDeviceStopped = true;
 
         ma_device_config deviceConfig = ma_device_config_init(ma_device_type_playback);
         deviceConfig.playback.pDeviceID = (ma_device_id *)pPlaybackInfos_id;
         deviceConfig.periodSizeInFrames = soloud->mBufferSize;
-        deviceConfig.playback.format    = ma_format_f32;
-        deviceConfig.playback.channels  = soloud->mChannels;
-        deviceConfig.sampleRate         = soloud->mSamplerate;
-        deviceConfig.dataCallback       = soloud_miniaudio_audiomixer;
-        deviceConfig.pUserData          = (void *)soloud;
+        deviceConfig.playback.format = ma_format_f32;
+        deviceConfig.playback.channels = soloud->mChannels;
+        deviceConfig.sampleRate = soloud->mSamplerate;
+        deviceConfig.dataCallback = soloud_miniaudio_audiomixer;
+        deviceConfig.pUserData = (void *)soloud;
         deviceConfig.notificationCallback = on_notification;
 
         // Preserve the performance profile chosen at init across device changes,
@@ -627,23 +735,26 @@ namespace SoLoud
 #endif
         if (result != MA_SUCCESS)
         {
+            soloud_platform_log("miniaudio_changeDevice_impl: ma_device_init failed with error %d\n", result);
             gDeviceInitialized = false;
-            soloud->unlockAudioMutex_internal();
             return UNKNOWN_ERROR;
         }
 
         gDeviceInitialized = true;
-        gDeviceStopped = false;  // Device is about to start
+        gDeviceStopped = false; // Device is about to start
         ma_result startResult = ma_device_start(&gDevice);
-        if (startResult != MA_SUCCESS) {
+        if (startResult != MA_SUCCESS)
+        {
             soloud_platform_log("miniaudio_changeDevice_impl: ma_device_start failed with error %d\n", startResult);
             ma_device_uninit(&gDevice);
             gDeviceInitialized = false;
-            soloud->unlockAudioMutex_internal();
+            // The device never reached a running state and is now gone, so
+            // don't leave `deinit()` polling for a "stopped" notification that
+            // can no longer arrive.
+            gDeviceStopped = true;
             return UNKNOWN_ERROR;
         }
 
-        soloud->unlockAudioMutex_internal();
         return 0;
     }
 };
