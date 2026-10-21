@@ -1,5 +1,4 @@
 import 'package:flutter_soloud/src/bindings/bindings_pd_ffi.dart';
-import 'package:flutter_soloud/src/bindings/soloud_controller.dart';
 import 'package:logging/logging.dart';
 
 /// Bridge to libpd for patch lifecycle and parameter messaging.
@@ -18,15 +17,13 @@ import 'package:logging/logging.dart';
 /// pd.closePatch(patchId: 'alpha');
 /// ```
 class PdBridge {
-  PdBridge._() {
-    _ffi = PdBridgeFfi.fromLookup(SoLoudController().nativeLib.lookup);
-  }
+  PdBridge._();
 
   static final PdBridge instance = PdBridge._();
 
   static final _log = Logger('PdBridge');
 
-  late final PdBridgeFfi _ffi;
+  final PdBridgeFfi _ffi = const PdBridgeFfi();
   bool _initialized = false;
 
   /// Whether libpd has been initialized.

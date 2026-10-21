@@ -3,7 +3,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter_soloud/src/bindings/audio_data.dart';
+import 'package:flutter_soloud/src/audio_visualization_data.dart';
 import 'package:flutter_soloud/src/enums.dart';
 import 'package:flutter_soloud/src/filters/filters.dart';
 import 'package:flutter_soloud/src/helpers/playback_device.dart';
@@ -58,7 +58,8 @@ abstract class FlutterSoLoud {
   Stream<PlayerStateNotification> get stateChangedEvents =>
       stateChangedController.stream;
 
-  /// Used with FFI only to close NativeCallable callbacks.
+  /// Used with FFI only to close NativeCallable callbacks after native code
+  /// has unregistered them during teardown.
   @mustBeOverridden
   void disposeNativeCallables();
 
@@ -167,16 +168,33 @@ abstract class FlutterSoLoud {
   /// [bufferSize] the audio buffer size. Usually is 2048, but can be also be
   /// lowered if less latency is needed.
   /// [channels] mono, stereo, quad, 5.1, 7.1.
+  /// [devicePeriodFrames] small output device period used when
+  /// [renderAheadFrames] enables the render-ahead ring; 0 = default (512).
+  /// Ignored on web.
+  /// [renderAheadFrames] depth of the engine-owned render-ahead ring in
+  /// frames; 0 (the default) disables it and keeps direct-to-device mixing.
+  /// Ignored on web.
   ///
   /// Returns [PlayerErrors.noError] if success.
+  ///
+  /// On web with the multi-threaded (AudioWorklet) WASM build this completes
+  /// asynchronously: starting the worklet thread suspends the WASM call with
+  /// ASYNCIFY, so the web implementation returns a [Future]. Native
+  /// implementations return the result synchronously.
+  ///
+  /// The blocking native engine/device initialization runs off the UI thread so
+  /// it does not freeze the app (#481); the future completes once the engine is
+  /// initialized.
   @mustBeOverridden
-  Future<PlayerErrors> initEngine(
+  FutureOr<PlayerErrors> initEngine(
     int deviceId,
     int sampleRate,
     int bufferSize,
     Channels channels,
-    bool lowLatency,
-  );
+    bool lowLatency, {
+    int devicePeriodFrames = 0,
+    int renderAheadFrames = 0,
+  });
 
   /// Android only: when [managed] is true (default) SoLoud tags the AAudio
   /// stream as media/music; when false it leaves usage/contentType unset so the
@@ -186,11 +204,52 @@ abstract class FlutterSoLoud {
   @mustBeOverridden
   void setAndroidAAudioAttributes(bool managed);
 
+  /// Set how long the audio output device keeps running while the engine is
+  /// idle (no active voices) before it is automatically stopped, on every
+  /// platform. A `null` [timeout] keeps the device running indefinitely while
+  /// idle (the deferred idle-pause is suppressed, so the device keeps rendering
+  /// silence and the app keeps its OS audio session alive) and starts it
+  /// immediately if it was stopped. [Duration.zero] stops the device as soon as
+  /// possible once idle. A positive [timeout] keeps it running for that long
+  /// after going idle. Any play/unpause before the deadline cancels the pending
+  /// stop. Defaults to 500 ms. Can be called any time. No effect on web (the
+  /// device is always kept running there).
+  @mustBeOverridden
+  void setAudioDeviceIdleTimeout(Duration? timeout);
+
+  /// Stop the audio output device without deinitializing the engine. By default
+  /// this is a successful no-op while voices are active. Set [force] to stop
+  /// the device during active playback without pausing or mutating voices.
+  ///
+  /// The blocking native device call runs off the UI thread so it does not
+  /// freeze the app; the returned future completes once the conditional check
+  /// and any resulting device stop have finished.
+  @mustBeOverridden
+  Future<PlayerErrors> stopAudioDevice({bool force = false});
+
+  /// Restart the audio output device previously stopped by [stopAudioDevice],
+  /// so existing voices and loaded sounds keep operating. Idempotent: a no-op
+  /// if the device is already started.
+  ///
+  /// The blocking native device call runs off the UI thread so it does not
+  /// freeze the app; the returned future completes once the device is running.
+  @mustBeOverridden
+  Future<PlayerErrors> startAudioDevice();
+
+  /// Get the current state of the audio output device. Returns
+  /// [AudioDeviceState.uninitialized] if the engine is not initialized.
+  @mustBeOverridden
+  AudioDeviceState getAudioDeviceState();
+
   /// Change the playback device.
   ///
   /// [deviceId] the device ID. -1 for default OS output device.
+  ///
+  /// On web with the multi-threaded (AudioWorklet) WASM build this completes
+  /// asynchronously (see [initEngine]); native implementations return the
+  /// result synchronously.
   @mustBeOverridden
-  PlayerErrors changeDevice(int deviceId);
+  FutureOr<PlayerErrors> changeDevice(int deviceId);
 
   /// List available playback devices.
   List<PlaybackDevice> listPlaybackDevices();
@@ -204,8 +263,37 @@ abstract class FlutterSoLoud {
   Future<void> deinitAsync();
 
   /// Prepare native init state before dispatching an asynchronous init.
+  ///
+  /// On platforms with a FlutterEngine lifecycle this also claims the
+  /// process-global native engine for the FlutterEngine that owns this isolate.
+  /// The claim is taken here, before the initialization is dispatched, rather
+  /// than when callbacks register: opening the audio device can take seconds,
+  /// and an engine destroyed during that window still has to be able to tear
+  /// down what it just built.
+  ///
+  /// Synchronous everywhere except iOS: see [usesAsyncEnginePrepare].
   @mustBeOverridden
   void prepareEngineInit();
+
+  /// Whether this platform must claim the engine through
+  /// [prepareEngineInitAsync] instead of [prepareEngineInit].
+  ///
+  /// True only on iOS, where the plugin that observes FlutterEngine destruction
+  /// has to be the one that takes the claim — it cannot discover the engine id
+  /// by itself — which means a round trip to the platform thread. Everywhere
+  /// else the claim is taken synchronously, with no suspension point between
+  /// deciding to initialize and owning the engine.
+  @mustBeOverridden
+  bool get usesAsyncEnginePrepare;
+
+  /// Claim the engine by way of the platform, for [usesAsyncEnginePrepare].
+  ///
+  /// Throws `SoLoudInitializationStoppedByDeinitException` when the claim was
+  /// refused — most often because a `deinit()` ran while this was in flight and
+  /// superseded it. Falls back to the synchronous claim, without throwing, when
+  /// the platform channel was definitively unusable.
+  @mustBeOverridden
+  Future<void> prepareEngineInitAsync();
 
   /// Publish a native shutdown request before dispatching asynchronous dispose.
   @mustBeOverridden
@@ -248,6 +336,21 @@ abstract class FlutterSoLoud {
     String uniqueName,
     Uint8List buffer,
     LoadMode mode,
+  );
+
+  /// Load two audio files stored into [bufferLeft] and [bufferRight] as
+  /// file bytes, convert them to mono if needed, resample to the engine's
+  /// sample rate, and join them into a single stereo sound (left and right
+  /// channels).
+  ///
+  /// [uniqueName] the unique name of the sound. Used only to have the [hash].
+  /// [bufferLeft] the audio data for the left channel.
+  /// [bufferRight] the audio data for the right channel.
+  @mustBeOverridden
+  ({PlayerErrors error, SoundHash soundHash}) joinTwoSources(
+    String uniqueName,
+    Uint8List bufferLeft,
+    Uint8List bufferRight,
   );
 
   /// Set up an audio stream.
@@ -453,9 +556,9 @@ abstract class FlutterSoLoud {
   /// [handle] the sound handle.
   /// Returns [PlayerErrors.noError] if success,
   /// [PlayerErrors.backendNotInited] if the engine is not initialized,
-  /// [PlayerErrors.soundHandleNotFound] if [handle] is not valid,
-  /// [PlayerErrors.audioDeviceFailedToStart] if unpausing could not start
-  /// the output device.
+  /// [PlayerErrors.soundHandleNotFound] if [handle] is not valid.
+  /// Unpausing posts an asynchronous device start, so this never reports
+  /// [PlayerErrors.audioDeviceFailedToStart].
   @mustBeOverridden
   PlayerErrors pauseSwitch(SoundHandle handle);
 
@@ -465,9 +568,9 @@ abstract class FlutterSoLoud {
   /// [pause] the new state.
   /// Returns [PlayerErrors.noError] if success,
   /// [PlayerErrors.backendNotInited] if the engine is not initialized,
-  /// [PlayerErrors.soundHandleNotFound] if [handle] is not valid,
-  /// [PlayerErrors.audioDeviceFailedToStart] if unpausing could not start
-  /// the output device. In the latter case the voice is left paused.
+  /// [PlayerErrors.soundHandleNotFound] if [handle] is not valid.
+  /// Unpausing posts an asynchronous device start, so this never reports
+  /// [PlayerErrors.audioDeviceFailedToStart].
   @mustBeOverridden
   PlayerErrors setPause(SoundHandle handle, int pause);
 
@@ -529,6 +632,7 @@ abstract class FlutterSoLoud {
     bool looping = false,
     Duration loopingStartAt = Duration.zero,
     Duration? loopingEndAt,
+    double scale = 1,
   });
 
   /// Variant of [play] that takes an additional parameter, the time offset
@@ -546,6 +650,9 @@ abstract class FlutterSoLoud {
   /// [busId] the bus ID to play the sound on. 0 means the main engine.
   /// [volume] 1.0 full volume.
   /// [pan] 0.0 centered.
+  /// [scale] relative playback speed multiplier (1.0 = normal speed).
+  /// [looping] whether the sound should loop when reaching the end.
+  /// [loopingStartAt] time to seek to when looping.
   /// Return the error if any and a new `newHandle` of this sound.
   @mustBeOverridden
   ({PlayerErrors error, SoundHandle newHandle}) playClocked(
@@ -554,6 +661,10 @@ abstract class FlutterSoLoud {
     int busId = 0,
     double volume = 1,
     double pan = 0,
+    double scale = 1,
+    bool looping = false,
+    Duration loopingStartAt = Duration.zero,
+    Duration? loopingEndAt,
   });
 
   /// Set the number of samples to delay before starting to play a sound.
@@ -593,6 +704,26 @@ abstract class FlutterSoLoud {
   @mustBeOverridden
   Duration getEngineTime();
 
+  /// Get the engine time of the sample currently reaching the output device:
+  /// the mix clock (see [getEngineTime]) minus the render-ahead ring depth.
+  ///
+  /// Equals [getEngineTime] when the render-ahead ring is disabled (the
+  /// default) and on web.
+  @mustBeOverridden
+  Duration getPlayheadTime();
+
+  /// Estimated output latency: render-ahead ring depth plus one device
+  /// period. [Duration.zero] when the render-ahead ring is disabled (the
+  /// default) and on web.
+  @mustBeOverridden
+  Duration getOutputLatency();
+
+  /// Whether the render-ahead ring (the retroactive re-mix prerequisite) is
+  /// active. Enabled at init time via [initEngine]'s `renderAheadFrames`.
+  /// Always false on web.
+  @mustBeOverridden
+  bool isRenderAheadEnabled();
+
   /// Start playing a sound at an absolute engine time (see [getEngineTime]),
   /// with sample accuracy.
   ///
@@ -607,6 +738,9 @@ abstract class FlutterSoLoud {
   /// [busId] the bus ID to play the sound on. 0 means the main engine.
   /// [volume] 1.0 full volume.
   /// [pan] 0.0 centered.
+  /// [scale] relative playback speed multiplier (1.0 = normal speed).
+  /// [looping] whether the sound should loop when reaching the end.
+  /// [loopingStartAt] time to seek to when looping.
   /// Return the error if any and a new `newHandle` of this sound.
   @mustBeOverridden
   ({PlayerErrors error, SoundHandle newHandle}) playScheduled(
@@ -616,6 +750,10 @@ abstract class FlutterSoLoud {
     int busId = 0,
     double volume = 1,
     double pan = 0,
+    double scale = 1,
+    bool looping = false,
+    Duration loopingStartAt = Duration.zero,
+    Duration? loopingEndAt,
   });
 
   /// Stop a sound at an absolute engine time (see [getEngineTime]).
@@ -658,6 +796,21 @@ abstract class FlutterSoLoud {
   /// example the voice has already ended).
   @mustBeOverridden
   PlayerErrors stop(SoundHandle handle);
+
+  /// Stop all playing voices without disposing the loaded sounds.
+  ///
+  /// Every stopped voice emits a voice-ended event, like calling [stop]
+  /// on each playing handle.
+  @mustBeOverridden
+  void stopAll();
+
+  /// Stop all voices playing the already loaded sound identified by
+  /// [soundHash] without disposing the sound.
+  ///
+  /// Every stopped voice emits a voice-ended event, like calling [stop]
+  /// on each of the sound's handles.
+  @mustBeOverridden
+  void stopAudioSource(SoundHash soundHash);
 
   /// Stop all handles of the already loaded sound identified
   /// by [soundHash] and dispose it.
@@ -715,74 +868,38 @@ abstract class FlutterSoLoud {
   @mustBeOverridden
   void setLoopEndPoint(SoundHandle handle, Duration? timestamp);
 
-  /// Enable or disable visualization.
-  /// Not yet supported on the web.
+  /// Enable or disable audio visualization.
   ///
-  /// [enabled] whether to enable or disable.
+  /// [enabled] whether visualization is enabled.
+  /// [windowSize] power of two window size from 128 to 8192 (default 256).
+  /// [kind] whether to compute wave, FFT, or both.
+  /// [channel] channel selection: [VisualizationChannel.merged] (-1, default),
+  /// [VisualizationChannel.all] (-2), or a specific 0-based channel index.
   @mustBeOverridden
-  void setVisualizationEnabled(bool enabled);
+  PlayerErrors setVisualizationEnabled(
+    bool enabled, {
+    int windowSize = 256,
+    VisualizationKind kind = VisualizationKind.waveAndFft,
+    int channel = VisualizationChannel.merged,
+  });
 
   /// Get visualization state.
-  /// Not yet supported on the web.
   ///
   /// Return true if enabled.
   @mustBeOverridden
   bool getVisualizationEnabled();
 
-  /// Returns valid data only if VisualizationEnabled is true.
-  /// Not yet supported on the web.
-  ///
-  /// [fft] on all platforms web excluded, the [fft] type is `Pointer<Float>`.
-  /// Return a 256 float array int the [fft] pointer containing FFT data.
-  @mustBeOverridden
-  bool getFft(AudioData fft);
-
-  /// Returns valid data only if VisualizationEnabled is true
-  ///
-  /// [wave] on all platforms web excluded, the [wave] type is `Pointer<Float>`.
-  /// Return a 256 float array int the [wave] pointer containing audio data.
-  @mustBeOverridden
-  bool getWave(AudioData wave);
-
   /// Smooth FFT data.
-  /// Not yet supported on the web.
-  ///
-  /// When new data is read and the values are decreasing, the new value will be
-  /// decreased with an amplitude between the old and the new value.
-  /// This will result on a less shaky visualization.
   ///
   /// [smooth] must be in the [0.0 ~ 1.0] range.
-  /// 0 = no smooth
-  /// 1 = full smooth
-  /// the new value is calculated with:
-  /// newFreq = smooth * oldFreq + (1 - smooth) * newFreq
   @mustBeOverridden
   void setFftSmoothing(double smooth);
 
-  /// Return in [samples] a 512 float array.
-  /// The first 256 floats represent the FFT frequencies data [>=0.0].
-  /// The other 256 floats represent the wave data (amplitude) [-1.0~1.0].
-  /// Not yet supported on the web.
-  ///
-  /// [samples] on all platforms web excluded, the [samples] type is
-  /// `Pointer<Float>`.
+  /// Sets the callback receiving audio visualization data packets from native.
   @mustBeOverridden
-  bool getAudioTexture(AudioData samples);
-
-  /// Return a floats matrix of 256x512
-  /// Every row are composed of 256 FFT values plus 256 of wave data
-  /// Every time is called, a new row is stored in the
-  /// first row and all the previous rows are shifted
-  /// up and the last one will be lost.
-  ///
-  /// [samples] on all platforms web excluded, the [samples] type is
-  /// `Pointer<Pointer<Float>>`.
-  @mustBeOverridden
-  bool getAudioTexture2D(AudioData samples);
-
-  /// Get the value in the texture2D matrix at the given coordinates.
-  @mustBeOverridden
-  double getTextureValue(int row, int column);
+  void setVisualizationCallback(
+    void Function(AudioVisualizationData data)? callback,
+  );
 
   /// Get the sound length.
   ///
@@ -1379,6 +1496,9 @@ abstract class FlutterSoLoud {
     bool looping = false,
     Duration loopingStartAt = Duration.zero,
     Duration? loopingEndAt,
+    int? loopingStartOffsetAt,
+    int? loopingEndOffsetAt,
+    double scale = 1,
   });
 
   /// play3dClocked() is the 3d version of the [playClocked] call.
@@ -1408,6 +1528,52 @@ abstract class FlutterSoLoud {
     double velY = 0,
     double velZ = 0,
     double volume = 1,
+    double scale = 1,
+    bool looping = false,
+    Duration loopingStartAt = Duration.zero,
+    Duration? loopingEndAt,
+    int? loopingStartOffsetAt,
+    int? loopingEndOffsetAt,
+  });
+
+  /// play3dScheduled() is the 3d version of the [playScheduled] call.
+  ///
+  /// Instead of panning like with the "2d" version of the call, the 3d
+  /// version requires 3d position and optionally velocity vector. Like its
+  /// 2d version, this one starts playing a sound at an absolute engine time
+  /// (see [getEngineTime]), with sample accuracy.
+  ///
+  /// [soundHash] the unique sound hash of a sound.
+  /// [atTime] the absolute engine time at which the sound should start.
+  /// [duration] if non-zero, the sound is automatically stopped at
+  /// `atTime + duration`.
+  /// [posX], [posY], [posZ] are the audio source position coordinates.
+  /// [busId] the bus ID to play the sound on. 0 means the main engine.
+  /// [velX], [velY], [velZ] are the audio source velocity.
+  /// [volume] 1.0 full volume.
+  /// [scale] relative playback speed multiplier (1.0 = normal speed).
+  /// [looping] whether the sound should loop when reaching the end.
+  /// [loopingStartAt] time to seek to when looping.
+  /// Return the error if any and a new `newHandle` of this sound.
+  @mustBeOverridden
+  ({PlayerErrors error, SoundHandle newHandle}) play3dScheduled(
+    SoundHash soundHash,
+    Duration atTime,
+    double posX,
+    double posY,
+    double posZ, {
+    Duration duration = Duration.zero,
+    int busId = 0,
+    double velX = 0,
+    double velY = 0,
+    double velZ = 0,
+    double volume = 1,
+    double scale = 1,
+    bool looping = false,
+    Duration loopingStartAt = Duration.zero,
+    Duration? loopingEndAt,
+    int? loopingStartOffsetAt,
+    int? loopingEndOffsetAt,
   });
 
   /// Since SoLoud has no knowledge of the scale of your coordinates,
@@ -1550,8 +1716,8 @@ abstract class FlutterSoLoud {
   /// [busHandle] the bus handle returned by createBus.
   /// [volume] playback volume (1.0 = full).
   /// [paused] whether to start paused.
-  /// When [paused] is false the output audio device is started first, so
-  /// this can also fail with [PlayerErrors.audioDeviceFailedToStart].
+  /// When [paused] is false the output audio device is started off the UI
+  /// thread after the bus voice has been created.
   ///
   /// Returns [PlayerErrors.noError] and the voice handle of the bus on
   /// success, or the error and a zeroed handle on failure.

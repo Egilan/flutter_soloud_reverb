@@ -1,96 +1,18 @@
 import 'dart:ffi' as ffi;
 import 'package:ffi/ffi.dart';
+import 'package:flutter_soloud/src/bindings/fork_native.dart' as fork;
 
 /// Low-level FFI bindings for pd_bridge.cpp exports.
 class PdBridgeFfi {
-  PdBridgeFfi.fromLookup(
-    ffi.Pointer<T> Function<T extends ffi.NativeType>(String symbolName)
-        lookup,
-  )   : _pdBridgeInit = lookup<
-                ffi.NativeFunction<
-                    ffi.Int32 Function(ffi.Int32, ffi.Int32)>>('pd_bridge_init')
-            .asFunction(),
-        _pdOpenPatch = lookup<
-                ffi.NativeFunction<
-                    ffi.Int32 Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>,
-                        ffi.Pointer<Utf8>)>>('pd_open_patch')
-            .asFunction(),
-        _pdClosePatch = lookup<
-                ffi.NativeFunction<
-                    ffi.Void Function(ffi.Pointer<Utf8>)>>('pd_close_patch')
-            .asFunction(),
-        _pdCloseAllPatches =
-            lookup<ffi.NativeFunction<ffi.Void Function()>>(
-                    'pd_close_all_patches')
-                .asFunction(),
-        _pdSendFloat = lookup<
-                ffi.NativeFunction<
-                    ffi.Int32 Function(
-                        ffi.Pointer<Utf8>, ffi.Float)>>('pd_send_float')
-            .asFunction(),
-        _pdSendBang = lookup<
-                ffi.NativeFunction<
-                    ffi.Int32 Function(ffi.Pointer<Utf8>)>>('pd_send_bang')
-            .asFunction(),
-        _pdSendSymbol = lookup<
-                ffi.NativeFunction<
-                    ffi.Int32 Function(ffi.Pointer<Utf8>,
-                        ffi.Pointer<Utf8>)>>('pd_send_symbol')
-            .asFunction(),
-        _pdSendList = lookup<
-                ffi.NativeFunction<
-                    ffi.Int32 Function(ffi.Pointer<Utf8>,
-                        ffi.Pointer<ffi.Float>, ffi.Int32)>>('pd_send_list')
-            .asFunction(),
-        _pdSendMessage = lookup<
-                ffi.NativeFunction<
-                    ffi.Int32 Function(
-                        ffi.Pointer<Utf8>,
-                        ffi.Pointer<Utf8>,
-                        ffi.Pointer<ffi.Float>,
-                        ffi.Int32)>>('pd_send_message')
-            .asFunction(),
-        _pdSetFloatHook = lookup<
-                ffi.NativeFunction<
-                    ffi.Void Function(
-                        ffi.Pointer<
-                            ffi.NativeFunction<
-                                ffi.Void Function(ffi.Pointer<Utf8>,
-                                    ffi.Float)>>)>>('pd_set_float_hook')
-            .asFunction(),
-        _pdSetBangHook = lookup<
-                ffi.NativeFunction<
-                    ffi.Void Function(
-                        ffi.Pointer<
-                            ffi.NativeFunction<
-                                ffi.Void Function(
-                                    ffi.Pointer<Utf8>)>>)>>('pd_set_bang_hook')
-            .asFunction();
-
-  final int Function(int, int) _pdBridgeInit;
-  final int Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, ffi.Pointer<Utf8>)
-      _pdOpenPatch;
-  final void Function(ffi.Pointer<Utf8>) _pdClosePatch;
-  final void Function() _pdCloseAllPatches;
-  final int Function(ffi.Pointer<Utf8>, double) _pdSendFloat;
-  final int Function(ffi.Pointer<Utf8>) _pdSendBang;
-  final int Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>) _pdSendSymbol;
-  final int Function(ffi.Pointer<Utf8>, ffi.Pointer<ffi.Float>, int)
-      _pdSendList;
-  final int Function(
-          ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, ffi.Pointer<ffi.Float>, int)
-      _pdSendMessage;
-  final void Function(
-      ffi.Pointer<
-          ffi.NativeFunction<
-              ffi.Void Function(ffi.Pointer<Utf8>, ffi.Float)>>) _pdSetFloatHook;
-  final void Function(
-          ffi.Pointer<
-              ffi.NativeFunction<ffi.Void Function(ffi.Pointer<Utf8>)>>)
-      _pdSetBangHook;
+  /// Creates the bindings. The native symbols are resolved by the VM via
+  /// `@Native` declarations in `fork_native.dart` (code asset
+  /// `package:flutter_soloud/src/bindings.cpp`), so no library lookup is
+  /// needed.
+  const PdBridgeFfi();
 
   /// Initialize libpd. Returns 0 on success.
-  int init(int sampleRate, int channels) => _pdBridgeInit(sampleRate, channels);
+  int init(int sampleRate, int channels) =>
+      fork.pdBridgeInit(sampleRate, channels);
 
   /// Open a PD patch tracked by [patchId].
   /// Returns 0 on success, 1 if already open, -1 on failure.
@@ -98,7 +20,7 @@ class PdBridgeFfi {
     final cId = patchId.toNativeUtf8();
     final cDir = dir.toNativeUtf8();
     final cFile = filename.toNativeUtf8();
-    final result = _pdOpenPatch(cId, cDir, cFile);
+    final result = fork.pdOpenPatch(cId, cDir, cFile);
     calloc.free(cId);
     calloc.free(cDir);
     calloc.free(cFile);
@@ -108,17 +30,17 @@ class PdBridgeFfi {
   /// Close the patch identified by [patchId].
   void closePatch(String patchId) {
     final cId = patchId.toNativeUtf8();
-    _pdClosePatch(cId);
+    fork.pdClosePatch(cId);
     calloc.free(cId);
   }
 
   /// Close all open patches.
-  void closeAllPatches() => _pdCloseAllPatches();
+  void closeAllPatches() => fork.pdCloseAllPatches();
 
   /// Send a float to a named PD receiver. Returns 0 on success.
   int sendFloat(String receiver, double value) {
     final cRecv = receiver.toNativeUtf8();
-    final result = _pdSendFloat(cRecv, value);
+    final result = fork.pdSendFloat(cRecv, value);
     calloc.free(cRecv);
     return result;
   }
@@ -126,7 +48,7 @@ class PdBridgeFfi {
   /// Send a bang to a named PD receiver. Returns 0 on success.
   int sendBang(String receiver) {
     final cRecv = receiver.toNativeUtf8();
-    final result = _pdSendBang(cRecv);
+    final result = fork.pdSendBang(cRecv);
     calloc.free(cRecv);
     return result;
   }
@@ -135,7 +57,7 @@ class PdBridgeFfi {
   int sendSymbol(String receiver, String symbol) {
     final cRecv = receiver.toNativeUtf8();
     final cSym = symbol.toNativeUtf8();
-    final result = _pdSendSymbol(cRecv, cSym);
+    final result = fork.pdSendSymbol(cRecv, cSym);
     calloc.free(cRecv);
     calloc.free(cSym);
     return result;
@@ -146,7 +68,7 @@ class PdBridgeFfi {
     final cRecv = receiver.toNativeUtf8();
     final cValues = _allocFloats(values);
     try {
-      return _pdSendList(cRecv, cValues, values.length);
+      return fork.pdSendList(cRecv, cValues, values.length);
     } finally {
       calloc.free(cRecv);
       if (cValues != ffi.nullptr) calloc.free(cValues);
@@ -160,7 +82,7 @@ class PdBridgeFfi {
     final cSel = selector.toNativeUtf8();
     final cValues = _allocFloats(values);
     try {
-      return _pdSendMessage(cRecv, cSel, cValues, values.length);
+      return fork.pdSendMessage(cRecv, cSel, cValues, values.length);
     } finally {
       calloc.free(cRecv);
       calloc.free(cSel);
@@ -182,18 +104,19 @@ class PdBridgeFfi {
 
   /// Set the native float hook callback.
   void setFloatHook(
-      ffi.Pointer<
-              ffi.NativeFunction<
-                  ffi.Void Function(ffi.Pointer<Utf8>, ffi.Float)>>
-          callback) {
-    _pdSetFloatHook(callback);
+    ffi.Pointer<
+      ffi.NativeFunction<ffi.Void Function(ffi.Pointer<Utf8>, ffi.Float)>
+    >
+    callback,
+  ) {
+    fork.pdSetFloatHook(callback);
   }
 
   /// Set the native bang hook callback.
   void setBangHook(
-      ffi.Pointer<
-              ffi.NativeFunction<ffi.Void Function(ffi.Pointer<Utf8>)>>
-          callback) {
-    _pdSetBangHook(callback);
+    ffi.Pointer<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<Utf8>)>>
+    callback,
+  ) {
+    fork.pdSetBangHook(callback);
   }
 }

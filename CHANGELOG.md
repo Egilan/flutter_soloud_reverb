@@ -1,4 +1,87 @@
-##### 4.1.7 (X Xxx 2026)
+##### 5.0.2 (4 Sep 2026)
+- removed ".github" for the possible location to install skills
+
+##### 5.0.1 (4 Sep 2026)
+- Rename agent skills to hyphenated names for Zed compatibility. Thanks to @Kunstderfug #550
+
+##### 5.0.0 (3 Sep 2026)
+> - **⚠️ IMPORTANT CHANGES in v5 ⚠️**:
+>   - **breaking change: web loader rename**: Renamed `web/init_module.dart`. Update `web/index.html` to:
+>     ```html
+>     <script src="assets/packages/flutter_soloud/web/init_soloud.js" defer></script>
+>     ```
+>     This script will automatically load single thread or multi thread WASM module, which uses AudioWorklet, depending on the server configuration. [***See docs***](https://docs.page/alnitak/flutter_soloud_docs/get_started/web_notes).
+>   - **breaking change:** `NO_XIPH_LIBS` is now configured via hook user-defines in the *app* pubspec instead of an environment variable:
+>     ```yaml
+>     hooks:
+>       user_defines:
+>         flutter_soloud:
+>           no_xiph_libs: true
+>     ```
+>     [***See docs***](https://docs.page/alnitak/flutter_soloud_docs/get_started/no_xiph_libs).
+>   - **breaking change: audio visualization overhaul:** Replaced the legacy `AudioData` polling class with a reactive stream: `SoLoud.instance.audioVisualizationEvents` emitting `AudioVisualizationData`. [***See docs***](https://docs.page/alnitak/flutter_soloud_docs/visualization/audio_data).
+
+---
+
+- added **Agent Skills**: Install or update the skills in your project by running:
+  ```bash
+  dart run flutter_soloud:skills
+  # or this to check whether installed skills are up to date
+  dart run flutter_soloud:skills --check
+  ```
+- **AudioSource source tracking**: Added `soundPath` and `tempFilePath` to `AudioSource` to query the source identifier (`path`, asset `key`, or `url`) and any temporary file created on disk on native platforms.
+
+##### 5.0.0-pre.3 (30 Aug 2026)
+- fix: removed unused `FLAC++` headers from macOS and iOS include directories that caused compile-time errors in Xcode. Fixes #545.
+
+##### 5.0.0-pre.2 (30 Aug 2026)
+- **breaking change: build system migration to Dart build hooks** (https://dart.dev/tools/hooks):
+  - Android, iOS, macOS, Linux and Windows native code is now compiled by `hook/build.dart` (`package:hooks` + `package:native_toolchain_c`) instead of per-platform plumbing (Android CMake, iOS/macOS CocoaPods script phases, SwiftPM unity build). No CMake or podspec script phases are needed anymore.
+  - The Xiph libraries (Opus/Ogg/Vorbis/FLAC) are no longer compiled from source during the app build: the prebuilt artifacts shipped in this repo are linked (statically on Apple, bundled as shared libraries on Android/Windows).
+  - **breaking change:** `NO_XIPH_LIBS` is now configured via hook user-defines in the *app* pubspec instead of an environment variable:
+    ```yaml
+    hooks:
+      user_defines:
+        flutter_soloud:
+          no_xiph_libs: true
+    ```
+  - The FFI surface in `src/bindings.cpp` now has a real header, `src/bindings.h`, which is the single ffigen entry point (the hand-maintained `src/ffi_gen_tmp.h` is gone).
+  - Dart bindings now use `@Native` with asset id `package:flutter_soloud/src/bindings.cpp`; the native library is resolved by the VM, so no `DynamicLibrary.open`/force-load/`STRIP_STYLE` workarounds are needed.
+  - Web is unchanged: hooks do not cover web, the emscripten build in `web/` is still used.
+
+##### 5.0.0-pre.1 (26 Aug 2026)
+- **breaking change: audio visualization overhaul**:
+  - Replaced the legacy `AudioData` polling class with a reactive stream: `SoLoud.instance.audioVisualizationEvents` emitting `AudioVisualizationData`.
+  - FFT data is now computed using SIMD-accelerated `pffft` with Blackman windowing and temporal smoothing.
+  - `setVisualizationEnabled()` now accepts `windowSize` (powers of two from 128 to 8192, default 256), `kind` (`wave`, `fft`, `waveAndFft`), and `channel` (`VisualizationChannel.merged`, `VisualizationChannel.all`, or a specific channel index).
+
+##### 5.0.0-pre.0 (25 Aug 2026)
+> **TL;DR**:
+> - **Render-ahead ring (native)**: Ultra-low keypress-to-sound latency via retroactive mixing into a lookahead ring buffer (mostly real-time audio for `playScheduled` and `playClocked` calls which play in the current audio frame, e.g. 10 ms latency).
+> - **Device management & async control**: Non-blocking device start/stop, async `changeDevice()`, and configurable idle timeouts to save power/wakelocks.
+> - **breaking change**: `changeDevice()` now returns `Future<void>` instead of `void`.
+> - **breaking change: Web AudioWorklet**: Dedicated audio thread rendering on Web (immune to UI/GC jank) when cross-origin isolated. Use `<script src="assets/packages/flutter_soloud/web/init_soloud.js" defer></script>` in `index.html` to automatically detect which module can be used on the web server.
+> - **Lifecycle fixes**: Native engine lifecycle is now tied to `FlutterEngine` to fix hot-restart leaks.
+> - **Extended playback controls**: Added `scale`, `looping`, `loopinStart`, and `loopingEnd` to all `play*` methods.
+---
+- added experimental render-ahead ring (native only): `SoLoud.init()` accepts `devicePeriodFrames` and `renderAheadFrames`. When enabled, the engine mixes ahead into an internal ring and mixes new `play()` calls retroactively, reducing keypress-to-sound latency down to the device period even with a large `bufferSize`. New getters: `getPlayheadTime()`, `getOutputLatency()`, and `isRenderAheadEnabled`.
+- added `play3dScheduled()` and `Bus.play3dScheduled()` to schedule 3D spatial sounds with sample accuracy at an absolute engine time.
+- added the `scale`, `looping`, `loopinStart`, and `loopingEnd` parameters to all the `play*` methods
+- fix: `changeDevice()` now selects the system default device when called without an argument and reports device-change failures instead of silently succeeding. Thanks to @Colton127 #532
+- fix: native engine and callback lifetime now follows the owning FlutterEngine on Android, iOS, and macOS, preventing stale callbacks and orphaned audio resources after hot restart or engine destruction. Fixes #126. Thanks to @Colton127 #355
+- added `stopAudioDevice()` / `startAudioDevice()` to control the audio output device without deinitializing the engine. Loaded sounds, active voices and filter state are all preserved, so playback resumes exactly where it left off. Thanks to @Colton127 #508
+- added `getAudioDeviceState()`, returning the actual current device state as an `AudioDeviceState` enum (`uninitialized`, `stopped`, `started`, `starting`, `stopping`). It is a cheap synchronous read and is safe to call before `init()`. Thanks to @Colton127 #508
+- added `setAudioDeviceIdleTimeout()` to configure how long the output device keeps running while the engine is idle before it is stopped: `null` keeps it running indefinitely, `Duration.zero` stops it as soon as possible, a positive duration sets the grace period (default 500 ms). Thanks to @Colton127 #508
+- added `SoLoud.audioDeviceStartFailures`, a stream that reports an *automatic* output-device start failing. Voice state is untouched, so the usual recovery is `await startAudioDevice()`. Thanks to @Colton127 #508
+- **breaking change**: `changeDevice()` now returns `Future<void>` instead of `void` and runs off the UI thread. Await it to know when the swap finished. Thanks to @Colton127 #508
+- **behaviour change**: the automatic device start triggered by `play()`, `play3d()`, `setPause()`, `pauseSwitch()`, `speechText()`, `playClocked()`, `play3dClocked()`, `playScheduled()` and `play3dScheduled()` no longer blocks the UI thread. These methods therefore no longer throw `SoLoudAudioDeviceFailedToStartCppException` — listen to `audioDeviceStartFailures` for those failures. Voice-allocation failures still throw `SoLoudFailedToStartPlaybackCppException`, and `startAudioDevice()` and `changeDevice()` still report device-start failures to their caller. Thanks to @Colton127 #508
+- Android now stops the audio device when idle (no active voices) like every other platform, releasing the audioserver `AudioMix` partial wakelock #250. Use `setAudioDeviceIdleTimeout(null)` to keep it running.
+- fix: a voice created with `paused: true` is no longer silently unpaused by the buffer-stream buffering logic.
+- many internal fixes: device operations are serialized and race-free, OS interruptions can no longer race device operations, a failed device start rebuilds and retries once, and engine teardown no longer crashes, hangs, or spuriously restarts the device while notifications are in flight. Thanks to @Colton127 #508
+- web: **AudioWorklet rendering**. A second, multi-threaded WASM build flavor (`libflutter_soloud_plugin_mt.js/.wasm`, compiled with `-pthread`/`SharedArrayBuffer` + `MA_ENABLE_AUDIO_WORKLETS` + `-sAUDIO_WORKLET=1 -sWASM_WORKERS=1 -sASYNCIFY=1`) renders audio on a real-time AudioWorklet thread instead of the deprecated main-thread `ScriptProcessorNode`, making mixing immune to Flutter UI/GC jank. `init_soloud.js` picks it automatically only when the page is cross-origin isolated (COOP/COEP headers); everywhere else the single-threaded `ScriptProcessorNode` flavor is used, so hosts that cannot send those headers (e.g. game portals) keep working unchanged #523
+- **breaking change: web NOTE**: due to the latter, in the `index.html` only the row below should be left: `<script src="assets/packages/flutter_soloud/web/init_soloud.js" defer></script>`
+
+##### 4.1.7 (8 Aug 2026)
 - fix: a device change that still fails now reports `SoLoudAudioDeviceFailedToStartCppException` instead of hanging. Thanks to @Colton127 #533
 - fix: `changeDevice()` now selects the system default device when called without an argument and reports device-change failures instead of silently succeeding. Thanks to @Colton127 #533
 - fix: `init()` no longer blocks the UI thread while the audio device starts. On Android a slow or busy audio HAL could stall the platform thread long enough for the app to be reported as not responding; engine startup and teardown now run on a short-lived worker isolate. Thanks to @Colton127 #533
