@@ -843,9 +843,16 @@ class FlutterSoLoudFfi extends FlutterSoLoud {
   PlayerErrors loadHrtfData({
     required int soundHash,
     required String path,
+    double sampleRate = 44100,
+    double? targetSampleRate,
   }) {
     final ffi.Pointer<Utf8> cString = path.toNativeUtf8();
-    final e = fork.loadHrtfData(soundHash, cString);
+    final e = fork.loadHrtfDataWithRates(
+      soundHash,
+      cString,
+      sampleRate,
+      targetSampleRate ?? 0,
+    );
     calloc.free(cString);
     return PlayerErrors.values[e];
   }
@@ -2069,6 +2076,11 @@ class FlutterSoLoudFfi extends FlutterSoLoud {
   }
 
   @override
+  void set3dSourcePanEnabled(SoundHandle handle, bool enabled) {
+    fork.set3dSourcePanEnabled(handle.id, enabled);
+  }
+
+  @override
   void set3dSourceDopplerFactor(SoundHandle handle, double dopplerFactor) {
     return native.set3dSourceDopplerFactor(handle.id, dopplerFactor);
   }
@@ -2368,9 +2380,16 @@ class FlutterSoLoudFfi extends FlutterSoLoud {
   PlayerErrors loadBusHrtfData({
     required BusHandle busHandle,
     required String path,
+    double sampleRate = 44100,
+    double? targetSampleRate,
   }) {
     final ffi.Pointer<Utf8> cString = path.toNativeUtf8();
-    final e = fork.loadBusHrtfData(busHandle.id, cString);
+    final e = fork.loadBusHrtfDataWithRates(
+      busHandle.id,
+      cString,
+      sampleRate,
+      targetSampleRate ?? 0,
+    );
     calloc.free(cString);
     return PlayerErrors.values[e];
   }

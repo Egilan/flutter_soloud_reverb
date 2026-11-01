@@ -32,6 +32,16 @@ external int loadConvolutionIR(int soundHash, ffi.Pointer<Utf8> irPath);
 external int loadHrtfData(int soundHash, ffi.Pointer<Utf8> path);
 
 @ffi.Native<
+  ffi.Int32 Function(ffi.UnsignedInt, ffi.Pointer<Utf8>, ffi.Float, ffi.Float)
+>()
+external int loadHrtfDataWithRates(
+  int soundHash,
+  ffi.Pointer<Utf8> path,
+  double sampleRate,
+  double targetSampleRate,
+);
+
+@ffi.Native<
   ffi.Int32 Function(
     ffi.UnsignedInt,
     ffi.UnsignedInt,
@@ -50,6 +60,9 @@ external int loadLibPDSource(
   ffi.Int32 Function(ffi.UnsignedInt, ffi.Float, ffi.Float, ffi.Float)
 >()
 external int setHrtfSourcePosition(int soundHash, double x, double y, double z);
+
+@ffi.Native<ffi.Void Function(ffi.UnsignedInt, ffi.Bool)>()
+external void set3dSourcePanEnabled(int handle, bool enabled);
 
 @ffi.Native<ffi.Int32 Function(ffi.UnsignedInt)>()
 external int addSoundHrtfFilter(int soundHash);
@@ -156,6 +169,16 @@ external int loadBusConvolutionIR(int busHandle, ffi.Pointer<Utf8> irPath);
 
 @ffi.Native<ffi.Int32 Function(ffi.UnsignedInt, ffi.Pointer<Utf8>)>()
 external int loadBusHrtfData(int busHandle, ffi.Pointer<Utf8> path);
+
+@ffi.Native<
+  ffi.Int32 Function(ffi.UnsignedInt, ffi.Pointer<Utf8>, ffi.Float, ffi.Float)
+>()
+external int loadBusHrtfDataWithRates(
+  int busHandle,
+  ffi.Pointer<Utf8> path,
+  double sampleRate,
+  double targetSampleRate,
+);
 
 @ffi.Native<
   ffi.Int32 Function(ffi.UnsignedInt, ffi.Float, ffi.Float, ffi.Float)

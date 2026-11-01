@@ -524,6 +524,25 @@ extern "C"
                                                    float detune,
                                                    unsigned int *hash);
 
+  /// Load shared HRTF data for a sound or the global filter (soundHash = 0).
+  FFI_PLUGIN_EXPORT enum PlayerErrors loadHrtfData(unsigned int soundHash,
+                                                   const char *path);
+
+  /// Load HRTF data with its source rate and an optional prepared voice rate.
+  /// A targetSampleRate of zero defers rate selection until processing.
+  FFI_PLUGIN_EXPORT enum PlayerErrors loadHrtfDataWithRates(
+      unsigned int soundHash, const char *path, float sampleRate,
+      float targetSampleRate);
+
+  /// Load shared HRTF data for a bus filter.
+  FFI_PLUGIN_EXPORT enum PlayerErrors loadBusHrtfData(unsigned int busHandle,
+                                                      const char *path);
+
+  /// Load bus HRTF data with source and optional prepared processing rates.
+  FFI_PLUGIN_EXPORT enum PlayerErrors loadBusHrtfDataWithRates(
+      unsigned int busHandle, const char *path, float sampleRate,
+      float targetSampleRate);
+
   /// Load a LibPD audio source for real-time DSP processing (fork).
   /// [sampleRate] must match SoLoud's initialized sample rate.
   /// [channels] is the source channel count; [firstChannel] is zero-based.
@@ -1373,6 +1392,9 @@ extern "C"
   FFI_PLUGIN_EXPORT void set3dSourceAttenuation(
       unsigned int handle, unsigned int attenuationModel,
       float attenuationRolloffFactor);
+
+  /// Enable speaker panning for a live 3D voice while retaining attenuation.
+  FFI_PLUGIN_EXPORT void set3dSourcePanEnabled(unsigned int handle, bool enabled);
 
   /// You can change the doppler factor of a live 3d audio source
   FFI_PLUGIN_EXPORT void set3dSourceDopplerFactor(unsigned int handle,
