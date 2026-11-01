@@ -10,7 +10,8 @@ class PdBridgeFfi {
   /// needed.
   const PdBridgeFfi();
 
-  /// Initialize libpd. Returns 0 on success.
+  /// Initialize libpd audio and DSP. Identical re-init is a no-op;
+  /// different parameters return -1. Returns 0 on success.
   int init(int sampleRate, int channels) =>
       fork.pdBridgeInit(sampleRate, channels);
 
@@ -25,6 +26,34 @@ class PdBridgeFfi {
     calloc.free(cDir);
     calloc.free(cFile);
     return result;
+  }
+
+  /// Open a PD patch and route its `$0-dac` output to [channels] channels
+  /// starting at zero-based [firstChannel], atomically with the open.
+  /// Returns 0 on success, 1 if already open, -1 on failure, -2 if the patch
+  /// has no `$0-dac` receiver.
+  int openPatchRouted(String patchId, String dir, String filename,
+      int firstChannel, int channels) {
+    final cId = patchId.toNativeUtf8();
+    final cDir = dir.toNativeUtf8();
+    final cFile = filename.toNativeUtf8();
+    try {
+      return fork.pdOpenPatchRouted(cId, cDir, cFile, firstChannel, channels);
+    } finally {
+      calloc.free(cId);
+      calloc.free(cDir);
+      calloc.free(cFile);
+    }
+  }
+
+  /// Returns the patch's $0, or -1 if [patchId] is unknown or closed.
+  int getDollarZero(String patchId) {
+    final cId = patchId.toNativeUtf8();
+    try {
+      return fork.pdGetDollarZero(cId);
+    } finally {
+      calloc.free(cId);
+    }
   }
 
   /// Close the patch identified by [patchId].

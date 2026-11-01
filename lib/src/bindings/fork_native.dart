@@ -35,12 +35,14 @@ external int loadHrtfData(int soundHash, ffi.Pointer<Utf8> path);
   ffi.Int32 Function(
     ffi.UnsignedInt,
     ffi.UnsignedInt,
+    ffi.UnsignedInt,
     ffi.Pointer<ffi.UnsignedInt>,
   )
 >()
 external int loadLibPDSource(
   int sampleRate,
   int channels,
+  int firstChannel,
   ffi.Pointer<ffi.UnsignedInt> hash,
 );
 
@@ -246,6 +248,26 @@ external int pdOpenPatch(
   ffi.Pointer<Utf8> dir,
   ffi.Pointer<Utf8> filename,
 );
+
+@ffi.Native<
+  ffi.Int Function(
+    ffi.Pointer<Utf8>,
+    ffi.Pointer<Utf8>,
+    ffi.Pointer<Utf8>,
+    ffi.Int,
+    ffi.Int,
+  )
+>(symbol: 'pd_open_patch_routed')
+external int pdOpenPatchRouted(
+  ffi.Pointer<Utf8> patchId,
+  ffi.Pointer<Utf8> dir,
+  ffi.Pointer<Utf8> filename,
+  int firstChannel,
+  int channels,
+);
+
+@ffi.Native<ffi.Int Function(ffi.Pointer<Utf8>)>(symbol: 'pd_get_dollar_zero')
+external int pdGetDollarZero(ffi.Pointer<Utf8> patchId);
 
 @ffi.Native<ffi.Void Function(ffi.Pointer<Utf8>)>(symbol: 'pd_close_patch')
 external void pdClosePatch(ffi.Pointer<Utf8> patchId);

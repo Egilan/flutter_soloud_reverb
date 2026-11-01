@@ -524,6 +524,15 @@ extern "C"
                                                    float detune,
                                                    unsigned int *hash);
 
+  /// Load a LibPD audio source for real-time DSP processing (fork).
+  /// [sampleRate] must match SoLoud's initialized sample rate.
+  /// [channels] is the source channel count; [firstChannel] is zero-based.
+  /// [hash] returns the sound hash. Returns [PlayerErrors.noError] on success.
+  FFI_PLUGIN_EXPORT enum PlayerErrors loadLibPDSource(unsigned int sampleRate,
+                                                      unsigned int channels,
+                                                      unsigned int firstChannel,
+                                                      unsigned int *hash);
+
   /// Set the scale of an already loaded waveform identified by [hash]
   ///
   /// [hash] the unique sound hash of a waveform sound

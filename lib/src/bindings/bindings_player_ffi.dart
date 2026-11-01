@@ -1034,10 +1034,11 @@ class FlutterSoLoudFfi extends FlutterSoLoud {
   ({PlayerErrors error, SoundHash soundHash}) loadLibPDSource({
     required int sampleRate,
     required int channels,
+    int firstChannel = 0,
   }) {
     final ffi.Pointer<ffi.UnsignedInt> h =
         calloc(ffi.sizeOf<ffi.UnsignedInt>());
-    final e = fork.loadLibPDSource(sampleRate, channels, h);
+    final e = fork.loadLibPDSource(sampleRate, channels, firstChannel, h);
     final soundHash = SoundHash(h.value);
     final ret = (error: PlayerErrors.values[e], soundHash: soundHash);
     calloc.free(h);

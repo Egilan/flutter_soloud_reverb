@@ -2174,17 +2174,19 @@ extern "C"
   /// Load a LibPD audio source for real-time DSP processing (fork).
   ///
   /// [sampleRate] must match SoLoud's initialized sample rate.
-  /// [channels] 1=mono, 2=stereo.
+  /// [channels] is the source channel count; [firstChannel] is zero-based.
   /// [hash] return the hash of the sound.
   /// Returns [PlayerErrors.noError] if success.
   FFI_PLUGIN_EXPORT enum PlayerErrors loadLibPDSource(unsigned int sampleRate,
                                                       unsigned int channels,
+                                                      unsigned int firstChannel,
                                                       unsigned int *hash)
   {
     if (player.get() == nullptr || !player.get()->isInited())
       return backendNotInited;
+    if (!hash) return invalidParameter;
     return (PlayerErrors)player.get()->loadLibPDSource(sampleRate, channels,
-                                                       *hash);
+                                                       *hash, firstChannel);
   }
 
   /// Set the scale of an already loaded waveform identified by [hash]

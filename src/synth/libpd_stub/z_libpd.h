@@ -20,6 +20,7 @@ static inline int libpd_blocksize(void) { return 64; }
 static inline int libpd_process_float(int, const float *, float *) { return -1; }
 static inline void *libpd_openfile(const char *, const char *) { return nullptr; }
 static inline void libpd_closefile(void *) {}
+static inline int libpd_getdollarzero(void *) { return -1; }
 static inline int libpd_bang(const char *) { return -1; }
 static inline int libpd_float(const char *, float) { return -1; }
 static inline int libpd_symbol(const char *, const char *) { return -1; }
