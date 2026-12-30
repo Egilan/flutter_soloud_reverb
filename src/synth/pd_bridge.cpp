@@ -12,7 +12,9 @@
 #if defined(_WIN32)
 #define EXPORT extern "C" __declspec(dllexport)
 #else
-#define EXPORT extern "C" __attribute__((visibility("default")))
+// `used` keeps these alive through -dead_strip on iOS, where the plugin is linked
+// statically into the app and the symbols are only ever looked up via dlsym.
+#define EXPORT extern "C" __attribute__((visibility("default"))) __attribute__((used))
 #endif
 
 // ── Global state ─────────────────────────────────────────────────────────────
